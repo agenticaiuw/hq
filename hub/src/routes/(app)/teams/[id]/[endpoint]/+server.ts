@@ -10,7 +10,7 @@ import { notifyBoardAssignedMany } from '$lib/server/reminders';
 import { assignmentIds, boardLog, canAssignOnBoard, insertAssignments } from '$lib/server/tasks';
 import { canManagePage, teamRoster, teamStructure, teamSubteams } from '$lib/server/teams';
 import { liveValues } from '$lib/server/website';
-import { docTabsToMarkdown } from '$lib/doc-html';
+import { docTabsToMarkdown, isRichHtml, sanitizeDocHtml } from '$lib/doc-html';
 import { fillLive, hasLive } from '$lib/site';
 import { BOARD_STATUSES, boardTaskHref } from '$lib/tasks';
 import type { RequestHandler } from './$types';
@@ -59,7 +59,8 @@ export const POST: RequestHandler = async ({ params, request, locals: { env, vie
 		if (!page) page = await pageBySlug(env.DB, await createPage(env.DB, v, { title: team.name, area: 'Teams', audience: team.kind === 'exec' ? 'execs' : 'members', team_id: team.id }));
 		if (!page) error(500, 'Could not create team document');
 		const form = await readForm(request);
-		const body = str(form.body, 100000).replace(/\r\n/g, '\n').trim();
+		const rawBody = str(form.body, 100000).replace(/\r\n/g, '\n').trim();
+		const body = isRichHtml(rawBody) ? sanitizeDocHtml(rawBody) : rawBody;
 		const latest = await latestVersion(env.DB, page.id);
 		if ((latest?.id ?? 0) !== (id(form.base) ?? 0)) redirect(303, `/teams/${team.id}?tab=docs&edit=1&error=stale`);
 		if ((latest?.body ?? '') === body) redirect(303, `/teams/${team.id}?tab=docs&ok=site-unchanged`);

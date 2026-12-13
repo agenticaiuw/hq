@@ -2,13 +2,13 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { first, nowIso, run } from '$lib/server/db';
 import { id, readForm, str } from '$lib/server/form';
 import { addComment, deleteComment, listComments } from '$lib/server/integrations';
-import { backlinksFor, canEdit, canRead, commitLog, commitRevision, latestVersion, pageBySlug, repeatedSource, slugify, versionById, type KbPage } from '$lib/server/knowledge';
+import { backlinksFor, canEdit, canRead, commitLog, commitRevision, latestVersion, pageBySlug, repeatedSource, slugify, valuesFromSections, versionById, type KbPage } from '$lib/server/knowledge';
 import { buildStructureDocument, latestStructureCommit, loadKbConfig, saveLayout } from '$lib/server/kb-structure';
 import { hasDocTabs, isRichHtml, parseDocTabs, sanitizeDocHtml, serializeDocTabs } from '$lib/doc-html';
 import { hasLive } from '$lib/site';
 import { publicFields, savePublicFields, saveTeamWebsiteEntry, socialCalendar, teamWebsiteEntry } from '$lib/server/knowledge-public';
 import { headBookings, loadClubNeedsForm, teamStructure } from '$lib/server/teams';
-import { liveValues, siteFeed } from '$lib/server/website';
+import { siteFeed } from '$lib/server/website';
 import { todayIn } from '$lib/dates';
 import { canRunBusiness, isExec } from '$lib/perm';
 import type { Viewer } from '$lib/types';
@@ -23,39 +23,48 @@ async function find(db: D1Database, v: Viewer, slug: string) {
 
 export const load: PageServerLoad = async ({ params, url, locals: { env, viewer: v } }) => {
 	const db = env.DB;
-	const page = await find(db, v, params.slug);
-	const latest = await latestVersion(db, page.id);
-	const askedFor = id(url.searchParams.get('v'));
-	const shown = askedFor && askedFor !== latest?.id ? await versionById(db, page.id, askedFor) : latest;
-	if (askedFor && !shown) error(404, 'Not found');
-	const old = !!shown && shown.id !== latest?.id;
-	const editable = await canEdit(db, v, page);
-	const team = page.team_id
-		? await first<{ id: number; name: string; kind: string; is_business?: number; discord_url: string; github_url: string; cal_url: string }>(
-				db,
-				'SELECT id, name, kind, is_business, discord_url, github_url, cal_url FROM teams WHERE id = ?',
-				page.team_id
-			)
-		: null;
 	const exec = isExec(v);
 	const business = canRunBusiness(v);
+	const page = await find(db, v, params.slug);
+	const askedFor = id(url.searchParams.get('v'));
+	const wantLayout = exec && url.searchParams.has('layout');
 	const hasSocial = page.has_social_calendar !== undefined ? !!page.has_social_calendar : page.slug === 'business';
-	const showClubNeeds = !old && !!team && (team.kind === 'exec' || !!team.is_business);
-	const [fields, teamWebsite, social, config, structure, structureHead, teamHasBoardBookings, clubNeedsRow, clubNeedsForm, liveTeamStructure] = await Promise.all([
-		old ? [] : publicFields(db, page.id, business),
-		!old && team && team.kind === 'project' ? teamWebsiteEntry(db, team, business || editable, business) : null,
-		!old && hasSocial && business ? socialCalendar(db, todayIn(env.TIMEZONE)) : null,
+	const editable = await canEdit(db, v, page);
+
+	const [latest, askedVersion, team, config, feed, commits, comments, backlinks, structure, structureHead, liveTeamStructure] = await Promise.all([
+		latestVersion(db, page.id),
+		askedFor ? versionById(db, page.id, askedFor) : Promise.resolve(null),
+		page.team_id
+			? first<{ id: number; name: string; kind: string; is_business?: number; discord_url: string; github_url: string; cal_url: string }>(
+					db,
+					'SELECT id, name, kind, is_business, discord_url, github_url, cal_url FROM teams WHERE id = ?',
+					page.team_id
+				)
+			: Promise.resolve(null),
 		loadKbConfig(db),
-		exec && !old ? buildStructureDocument(db) : null,
-		exec && !old ? latestStructureCommit(db) : null,
-		!old && team && editable
-			? siteFeed(db).then((f) => headBookings({ id: team.id, name: team.name }, { teams: f.sections.teams, board: f.sections.board }).length > 0).catch(() => false)
-			: Promise.resolve(false),
-		showClubNeeds && business ? first<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM club_needs_responses').catch(() => null) : Promise.resolve(null),
-		showClubNeeds ? loadClubNeedsForm(db) : Promise.resolve(null),
-		!old && team ? teamStructure(db, team.id) : Promise.resolve(null)
+		siteFeed(db),
+		commitLog(db, env.APP_SECRET, page.id),
+		askedFor ? Promise.resolve([]) : listComments(db, 'kb', page.id).catch(() => []),
+		backlinksFor(db, v, `/handbook/${page.slug}`),
+		wantLayout ? buildStructureDocument(db) : Promise.resolve(null),
+		wantLayout ? latestStructureCommit(db) : Promise.resolve(null),
+		page.team_id ? teamStructure(db, page.team_id) : Promise.resolve(null)
 	]);
-	const maskedTeamStructure = liveTeamStructure
+	const shown = askedFor && askedFor !== latest?.id ? askedVersion : latest;
+	if (askedFor && !shown) error(404, 'Not found');
+	const old = !!shown && shown.id !== latest?.id;
+	const showClubNeeds = !old && !!team && (team.kind === 'exec' || !!team.is_business);
+	const [fields, teamWebsite, social, clubNeedsRow, clubNeedsForm] = await Promise.all([
+		old ? Promise.resolve([]) : publicFields(db, page.id, business, feed),
+		!old && team && team.kind === 'project' ? teamWebsiteEntry(db, team, business || editable, business) : Promise.resolve(null),
+		!old && hasSocial && business ? socialCalendar(db, todayIn(env.TIMEZONE)) : Promise.resolve(null),
+		showClubNeeds && business ? first<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM club_needs_responses').catch(() => null) : Promise.resolve(null),
+		showClubNeeds ? loadClubNeedsForm(db) : Promise.resolve(null)
+	]);
+	const teamHasBoardBookings = !old && !!team && editable
+		? headBookings({ id: team.id, name: team.name }, { teams: feed.sections.teams, board: feed.sections.board }).length > 0
+		: false;
+	const maskedTeamStructure = !old && liveTeamStructure
 		? { ...liveTeamStructure, members: exec || editable ? liveTeamStructure.members : liveTeamStructure.members.map((m) => ({ ...m, email: '' })) }
 		: null;
 	return {
@@ -69,7 +78,7 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer:
 		active: 'handbook' as const,
 		zone: env.TIMEZONE,
 		terminology: config.terminology,
-		structure,
+		structure: old ? null : structure,
 		structureBase: structureHead?.id ?? 0,
 		page,
 		team,
@@ -79,10 +88,10 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer:
 		latestId: latest?.id ?? null,
 		editable,
 		latestBody: editable && !old ? (latest?.body ?? '') : '',
-		live: fields.length || editable || hasLive(shown?.body) ? await liveValues(db) : {},
-		commits: await commitLog(db, env.APP_SECRET, page.id),
-		comments: old ? [] : await listComments(db, 'kb', page.id).catch(() => []),
-		backlinks: await backlinksFor(db, v, `/handbook/${page.slug}`)
+		live: fields.length || editable || hasLive(shown?.body) ? valuesFromSections(feed.sections) : {},
+		commits,
+		comments: old ? [] : comments,
+		backlinks
 	};
 };
 

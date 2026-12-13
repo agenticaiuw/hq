@@ -145,18 +145,27 @@
 				let body: FormData;
 				try { body = submitter ? new FormData(form, submitter) : new FormData(form); } catch { body = new FormData(form); }
 				const action = submitter?.getAttribute('formaction') ? submitter.formAction : form.action || location.href;
-				const res = await fetch(action, { method: 'POST', body, redirect: 'follow', credentials: 'same-origin' });
+				const isSkAction = action.includes('?/');
+				const res = await fetch(action, {
+					method: 'POST',
+					body,
+					redirect: 'follow',
+					credentials: 'same-origin',
+					headers: { accept: 'application/json', ...(isSkAction ? { 'x-sveltekit-action': 'true' } : {}) }
+				});
 				if (!res.ok) {
 					const detail = (await res.text().catch(() => '')).trim();
 					return setNotice({ ok: '', err: detail && detail.length < 160 && !detail.startsWith('<') ? detail : `Could not save that change (${res.status}). Try again.` });
 				}
 				let nextUrl = res.url || location.href;
 				if ((res.headers.get('content-type') ?? '').includes('application/json')) {
-					const payload = (await res.json().catch(() => null)) as { type?: string; location?: string; error?: { message?: string }; status?: number } | null;
+					const payload = (await res.json().catch(() => null)) as { type?: string; location?: string; error?: { message?: string }; status?: number; ok?: boolean } | null;
 					if (payload?.type === 'redirect' && typeof payload.location === 'string') {
 						nextUrl = payload.location;
-					} else if (payload?.type === 'error') {
+					} else if (payload?.type === 'error' || payload?.type === 'failure') {
 						return setNotice({ ok: '', err: payload.error?.message || `Could not save that change (${payload.status ?? res.status}). Try again.` });
+					} else if (payload?.type === 'success' || payload?.ok) {
+						nextUrl = location.href;
 					}
 				}
 				const dest = new URL(nextUrl, location.href);

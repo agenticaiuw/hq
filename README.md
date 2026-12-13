@@ -1,14 +1,28 @@
 # Agentic AI UW
 
-Code for the Agentic AI UW club's website, member hub, Discord bot and iPhone app. The first three run on Cloudflare.
+Open-source operating system for [Agentic AI UW](https://agenticaiuw.com) — member Hub, public website, Discord AI bot, and iOS app — running on Cloudflare Workers, D1, R2, Durable Objects, and Pages.
 
-| Folder | What it is | Live at |
-| --- | --- | --- |
-| [`website/`](website/) | Club website: SvelteKit on Cloudflare Pages; its text is edited in the hub | https://agenticaiuw.com |
-| [`hub/`](hub/) | Task and meeting tracker for members, and the editor for the website's text: Cloudflare Workers + D1 | https://hub.agenticaiuw.com |
-| [`badger-bot/`](badger-bot/) | Badger Bot, the club's Discord bot: Cloudflare Workers + Durable Objects | The club's Discord server |
-| [`ios/`](ios/) | The Hub for iPhone: your hub tasks in Reminders and your meetings in Calendar. SwiftUI | Built and installed with Xcode |
+| Folder | What it is | Stack | Live |
+| --- | --- | --- | --- |
+| [`hub/`](hub/) | All-in-one club workspace: meetings (WebRTC video + live voting/asks), tasks, multi-tab docs, knowledge base, decisions, shared email, CRM outreach, Discord/GitHub sync, and MCP server | SvelteKit · Cloudflare Workers · D1 · R2 · Durable Objects · Workers AI | [hub.agenticaiuw.com](https://hub.agenticaiuw.com) |
+| [`website/`](website/) | Public club website, statically built from live Hub Handbook data | SvelteKit · Tailwind · Cloudflare Pages | [agenticaiuw.com](https://agenticaiuw.com) |
+| [`badger-bot/`](badger-bot/) | Discord AI assistant backed by Hub Handbook/Meetings, Durable Objects memory, and a Cloudflare Sandbox workspace | Cloudflare Workers · Durable Objects · Sandbox | Club Discord |
+| [`ios/`](ios/) | Native iPhone app syncing Hub tasks to Apple Reminders and meetings to Calendar | SwiftUI · EventKit | Xcode |
 
-Each folder is its own project, and its README covers development and deployment. For the three Cloudflare ones, run `npm install` inside the folder you're working on.
+## Quickstart
 
-Club data (members, meetings, tasks) lives in the hub's D1 database, not in this repo. Secrets are set with `wrangler secret` or kept in ignored `.env` / `.dev.vars` files; the bot keeps its own in a file outside the repo (see its README).
+Each folder is a standalone project (Node.js 24+). To run the Hub locally with an in-memory/local D1 database:
+
+```sh
+cd hub
+npm install
+npm run db:migrate:local
+npm run dev        # http://localhost:8787 (emails logged locally, no external keys required)
+npm test           # 189 unit + property-based invariant tests
+```
+
+See [`hub/README.md`](hub/README.md), [`website/README.md`](website/README.md), [`badger-bot/README.md`](badger-bot/README.md), and [`ios/README.md`](ios/README.md) for deployment and self-hosting configuration.
+
+## Privacy & License
+
+Live club data lives in D1/R2/Durable Objects, never in this repository. All secrets are stored via `wrangler secret` or ignored local `.dev.vars` / `.env` files. Licensed under [MIT](LICENSE).

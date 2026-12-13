@@ -1,13 +1,44 @@
 import { isExec } from '../perm.ts';
 import type { Env, Viewer } from '../types.ts';
-import { all, first, getMeta, nowIso, run, setMeta } from './db.ts';
+import { all, batchRun, first, getMeta, nowIso, run, setMeta } from './db.ts';
 
-export const DEFAULT_GITHUB_REPOS = ['agenticaiuw/hive', 'agenticaiuw/website'];
+export const DEFAULT_GITHUB_REPOS = ['agenticaiuw/hive', 'agenticaiuw/hq'];
 const CONFIG_KEY = 'integrations_config';
 const STATUS_KEY = 'integrations_status';
 const DISCORD_WEBHOOK_RE = /^https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+$/;
 const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const GITHUB_SYNC_INTERVAL_MS = 15 * 60_000;
+
+export function isValidGithubRepo(raw: string): boolean {
+	const s = raw.trim();
+	return GITHUB_REPO_RE.test(s) && !s.includes('..');
+}
+
+export function isSafeBadgerUrl(raw: string): boolean {
+	const s = raw.trim().replace(/\/+$/, '');
+	if (!s) return false;
+	try {
+		const u = new URL(s);
+		if (u.protocol !== 'https:' || u.username || u.password || u.port || (u.pathname !== '/' && u.pathname !== '')) return false;
+		const h = u.hostname.toLowerCase();
+		return h.endsWith('.workers.dev') || h === 'agenticaiuw.com' || h.endsWith('.agenticaiuw.com');
+	} catch {
+		return false;
+	}
+}
+
+export async function ghFetch(url: string, token: string, accept = 'application/vnd.github+json'): Promise<Response> {
+	const baseHeaders: Record<string, string> = { Accept: accept, 'User-Agent': 'agenticaiuw-hub' };
+	let res = await fetch(url, {
+		headers: token ? { ...baseHeaders, Authorization: `Bearer ${token}` } : baseHeaders,
+		signal: AbortSignal.timeout(12_000)
+	});
+	// Fine-grained tokens scoped to one repo can return 403/404 on another public repo; retry unauthenticated.
+	if (token && (res.status === 401 || res.status === 403 || res.status === 404)) {
+		res = await fetch(url, { headers: baseHeaders, signal: AbortSignal.timeout(12_000) });
+	}
+	return res;
+}
 
 export type IntegrationsConfig = {
 	badger_url: string;
@@ -95,7 +126,7 @@ export function normalizeGithubRepos(raw: string | string[] | undefined | null):
 	const seen = new Set<string>();
 	for (const item of list) {
 		const clean = item.trim().replace(/^https?:\/\/(?:www\.)?github\.com\//i, '').replace(/\/+$/, '');
-		if (!GITHUB_REPO_RE.test(clean)) continue;
+		if (!isValidGithubRepo(clean)) continue;
 		const key = clean.toLowerCase();
 		if (!seen.has(key)) {
 			seen.add(key);
@@ -127,7 +158,7 @@ export async function loadIntegrationsConfig(db: D1Database): Promise<Integratio
 
 export async function saveIntegrationsConfig(db: D1Database, next: IntegrationsConfig): Promise<IntegrationsConfig> {
 	const clean: IntegrationsConfig = {
-		badger_url: next.badger_url && /^https:\/\/[^/\s]+$/.test(next.badger_url.trim().replace(/\/+$/, '')) ? next.badger_url.trim().replace(/\/+$/, '') : '',
+		badger_url: next.badger_url && isSafeBadgerUrl(next.badger_url) ? next.badger_url.trim().replace(/\/+$/, '') : '',
 		discord_exec_role: next.discord_exec_role.trim().slice(0, 80),
 		discord_lead_role: next.discord_lead_role.trim().slice(0, 80),
 		discord_member_role: next.discord_member_role.trim().slice(0, 80),
@@ -159,9 +190,16 @@ export async function loadIntegrationsStatus(db: D1Database): Promise<Integratio
 	}
 }
 
-async function patchIntegrationsStatus(db: D1Database, patch: Partial<IntegrationsStatus>) {
+export async function patchIntegrationsStatus(db: D1Database, patch: Partial<IntegrationsStatus>) {
 	const cur = await loadIntegrationsStatus(db);
 	await setMeta(db, STATUS_KEY, JSON.stringify({ ...cur, ...patch })).catch(() => {});
+}
+
+export async function resolveBadgerUrl(env: Env, cfg?: IntegrationsConfig): Promise<string> {
+	const envUrl = (env.BADGER_URL ?? '').trim().replace(/\/+$/, '');
+	if (envUrl && isSafeBadgerUrl(envUrl)) return envUrl;
+	const dbUrl = ((cfg ?? (await loadIntegrationsConfig(env.DB))).badger_url ?? '').trim().replace(/\/+$/, '');
+	return dbUrl && isSafeBadgerUrl(dbUrl) ? dbUrl : '';
 }
 
 // ---------- 1. Hub -> Discord SSOT Role Sync (via Badger Bot) ----------
@@ -242,7 +280,7 @@ export type DiscordRoleSyncResult = {
 
 export async function syncDiscordRoles(env: Env, opts: { memberId?: number; dryRun?: boolean } = {}): Promise<DiscordRoleSyncResult> {
 	const cfg = await loadIntegrationsConfig(env.DB);
-	const badgerUrl = (env.BADGER_URL || cfg.badger_url || '').trim().replace(/\/+$/, '');
+	const badgerUrl = await resolveBadgerUrl(env, cfg);
 	if (!badgerUrl || !env.BADGER_TOKEN) {
 		return { ok: false, skipped: true, reason: !badgerUrl ? 'Badger Bot URL is not configured yet.' : 'BADGER_TOKEN secret is not configured.' };
 	}
@@ -476,14 +514,14 @@ type RawGithubIssue = {
 	pull_request?: { merged_at?: string | null; html_url?: string } | null;
 };
 
-async function githubMemberMap(db: D1Database): Promise<Map<string, number>> {
+export async function githubMemberMap(db: D1Database): Promise<Map<string, number>> {
 	const rows = await all<{ id: number; github: string }>(db, "SELECT id, github FROM members WHERE trim(COALESCE(github, '')) != ''");
 	const map = new Map<string, number>();
 	for (const r of rows) map.set(r.github.trim().toLowerCase(), r.id);
 	return map;
 }
 
-function normalizeGithubRow(repo: string, raw: RawGithubIssue, isPr: boolean, memberMap: Map<string, number>, syncedAt: string): GithubItemRow | null {
+export function normalizeGithubRow(repo: string, raw: RawGithubIssue, isPr: boolean, memberMap: Map<string, number>, syncedAt: string): GithubItemRow | null {
 	const num = Number(raw.number);
 	if (!Number.isInteger(num) || num <= 0 || !raw.title || !raw.html_url) return null;
 	const login = (raw.user?.login ?? '').trim();
@@ -510,7 +548,7 @@ function normalizeGithubRow(repo: string, raw: RawGithubIssue, isPr: boolean, me
 	};
 }
 
-function upsertGithubStmt(db: D1Database, item: GithubItemRow) {
+export function upsertGithubStmt(db: D1Database, item: GithubItemRow) {
 	return db
 		.prepare(
 			`INSERT INTO github_items (repo, number, kind, title, state, draft, merged_at, author_login, member_id, html_url, labels_json, body_snippet, updated_at, synced_at)
@@ -544,16 +582,8 @@ export async function syncGithubRepos(env: Env, opts: { force?: boolean } = {}):
 
 	for (const repo of cfg.github_repos) {
 		const url = `https://api.github.com/repos/${repo}/issues?state=all&sort=updated&direction=desc&per_page=50`;
-		const baseHeaders: Record<string, string> = { Accept: 'application/vnd.github+json', 'User-Agent': 'agenticaiuw-hub' };
 		try {
-			let res = await fetch(url, {
-				headers: token ? { ...baseHeaders, Authorization: `Bearer ${token}` } : baseHeaders,
-				signal: AbortSignal.timeout(12_000)
-			});
-			// Fine-grained tokens scoped to one repo can return 403/404 on another public repo; retry unauthenticated.
-			if (token && (res.status === 401 || res.status === 403 || res.status === 404)) {
-				res = await fetch(url, { headers: baseHeaders, signal: AbortSignal.timeout(12_000) });
-			}
+			const res = await ghFetch(url, token);
 			if (!res.ok) {
 				errors.push(`${repo}: HTTP ${res.status}`);
 				continue;
@@ -567,6 +597,7 @@ export async function syncGithubRepos(env: Env, opts: { force?: boolean } = {}):
 			errors.push(`${repo}: ${e instanceof Error ? e.message : String(e)}`);
 		}
 	}
+	await batchRun(env.DB, stmts);
 
 	if (stmts.length) {
 		// Batch in chunks of 40 so D1 stays comfortably under per-batch limits.
@@ -608,7 +639,7 @@ export async function handleGithubWebhook(env: Env, request: Request): Promise<{
 		try {
 			const payload = JSON.parse(rawBody) as { repository?: { full_name?: string } };
 			const repo = (payload.repository?.full_name ?? '').trim();
-			if (GITHUB_REPO_RE.test(repo)) {
+			if (isValidGithubRepo(repo)) {
 				const { syncGithubOrg } = await import('./archive.ts');
 				const res = await syncGithubOrg(env, { force: true, repoFilter: repo, maxFilesPerRun: 40 });
 				return { status: 200, body: { ok: res.ok, repo, commits: res.commits, filesCached: res.filesCached } };
@@ -628,7 +659,7 @@ export async function handleGithubWebhook(env: Env, request: Request): Promise<{
 	}
 	const repo = (payload.repository?.full_name ?? '').trim();
 	const rawItem = event === 'pull_request' ? payload.pull_request : payload.issue;
-	if (!GITHUB_REPO_RE.test(repo) || !rawItem) return { status: 400, body: { error: 'Missing repository or item' } };
+	if (!isValidGithubRepo(repo) || !rawItem) return { status: 400, body: { error: 'Missing repository or item' } };
 	const memberMap = await githubMemberMap(env.DB);
 	const row = normalizeGithubRow(repo, rawItem, event === 'pull_request', memberMap, nowIso());
 	if (!row) return { status: 400, body: { error: 'Malformed GitHub item' } };
@@ -638,11 +669,12 @@ export async function handleGithubWebhook(env: Env, request: Request): Promise<{
 
 export async function listGithubItems(
 	db: D1Database,
-	opts: { repo?: string; kind?: 'pr' | 'issue'; state?: string; memberId?: number; q?: string; limit?: number } = {}
+	opts: { repo?: string; kind?: 'pr' | 'issue'; state?: string; memberId?: number; q?: string; limit?: number; includePrivate?: boolean } = {}
 ): Promise<GithubItemRow[]> {
 	const clauses = ['1=1'];
 	const params: (string | number)[] = [];
-	if (opts.repo) { clauses.push('lower(g.repo) = lower(?)'); params.push(opts.repo); }
+	if (opts.includePrivate === false) clauses.push('COALESCE(r.private, 0) = 0');
+	if (opts.repo) { clauses.push('g.repo = ? COLLATE NOCASE'); params.push(opts.repo); }
 	if (opts.kind) { clauses.push('g.kind = ?'); params.push(opts.kind); }
 	if (opts.state) { clauses.push('g.state = ?'); params.push(opts.state); }
 	if (opts.memberId) { clauses.push('g.member_id = ?'); params.push(opts.memberId); }
@@ -654,10 +686,18 @@ export async function listGithubItems(
 	const limit = Math.max(1, Math.min(100, opts.limit ?? 30));
 	return all<GithubItemRow>(
 		db,
-		`SELECT g.*, m.name AS member_name FROM github_items g LEFT JOIN members m ON m.id = g.member_id
+		`SELECT g.*, m.name AS member_name FROM github_items g LEFT JOIN members m ON m.id = g.member_id LEFT JOIN github_repos r ON r.full_name = g.repo
 		 WHERE ${clauses.join(' AND ')} ORDER BY g.updated_at DESC LIMIT ?`,
 		...params,
 		limit
+	).catch(() =>
+		all<GithubItemRow>(
+			db,
+			`SELECT g.*, m.name AS member_name FROM github_items g LEFT JOIN members m ON m.id = g.member_id
+			 WHERE ${clauses.filter((c) => !c.includes('r.private')).join(' AND ')} ORDER BY g.updated_at DESC LIMIT ?`,
+			...params,
+			limit
+		)
 	);
 }
 
@@ -678,12 +718,17 @@ export async function memberGithubItems(db: D1Database, memberId: number, github
 export async function teamGithubItems(db: D1Database, teamId: number, limit = 8): Promise<GithubItemRow[]> {
 	return all<GithubItemRow>(
 		db,
-		`SELECT g.*, m.name AS member_name FROM github_items g
-		 JOIN members m ON (m.id = g.member_id OR (trim(COALESCE(m.github, '')) != '' AND lower(m.github) = lower(g.author_login)))
-		 JOIN team_members tm ON tm.member_id = m.id
-		 WHERE tm.team_id = ? AND m.active = 1
-		 GROUP BY g.repo, g.number
-		 ORDER BY g.updated_at DESC LIMIT ?`,
+		`SELECT * FROM (
+			SELECT g.*, m.name AS member_name FROM github_items g
+			JOIN team_members tm ON tm.member_id = g.member_id
+			JOIN members m ON m.id = g.member_id
+			WHERE tm.team_id = ?1 AND m.active = 1
+			UNION
+			SELECT g.*, m.name AS member_name FROM github_items g
+			JOIN members m ON trim(COALESCE(m.github, '')) != '' AND lower(g.author_login) = lower(m.github)
+			JOIN team_members tm ON tm.member_id = m.id
+			WHERE tm.team_id = ?1 AND m.active = 1
+		 ) ORDER BY updated_at DESC LIMIT ?2`,
 		teamId,
 		limit
 	).catch(() => []);

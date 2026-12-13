@@ -1,5 +1,6 @@
 import type { DiscordMessage, FileUpload } from "./discord.ts";
 import { describeAttachment } from "./documents.ts";
+import { toBase64 } from "./secrets.ts";
 
 /** Images sent per question, newest first; each one uses more of the plan. */
 const MAX_IMAGES = 4;
@@ -58,12 +59,6 @@ function fetchable(url: string): string {
 	const parsed = new URL(url);
 	if (parsed.hostname === "media.discordapp.net") parsed.hostname = "cdn.discordapp.com";
 	return parsed.toString();
-}
-
-function toBase64(bytes: Uint8Array): string {
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	return btoa(binary);
 }
 
 /** An image as a data URL, or why it can't be used. */

@@ -103,7 +103,7 @@
 				<div class="row-2">
 					<Field label="GitHub organization"><input name="github_org" maxlength={80} value={ig.github_org} placeholder="agenticaiuw" /></Field>
 					<Field label="Extra repositories" hint="Optional extra owner/repo entries. Webhook: {data.appUrl}/api/github/webhook">
-						<input name="github_repos" maxlength={1000} value={ig.github_repos} placeholder="agenticaiuw/hive, agenticaiuw/website" />
+						<input name="github_repos" maxlength={1000} value={ig.github_repos} placeholder="agenticaiuw/hive, agenticaiuw/hq" />
 					</Field>
 				</div>
 

@@ -1,6 +1,7 @@
 import { error, json, redirect } from '@sveltejs/kit';
 import { surveyArchiveKey, surveyPath } from '$lib/ui';
 import { isExec } from '$lib/perm';
+import { safeRedirect } from '$lib/server/auth';
 import { first, nowIso, run } from '$lib/server/db';
 import { FILES_BUDGET, UPLOAD_LIMIT, canRemoveFile, canSeeFile, extractExifTakenAt, fileByKey, fileResponse, uploadPlaces } from '$lib/server/files';
 import { id as parseId, readForm, str } from '$lib/server/form';
@@ -22,7 +23,7 @@ export const POST: RequestHandler = async ({ params, request, locals: { env, vie
 		if (!file || file.removed_at || !canRemoveFile(viewer, file)) error(404, 'Not found');
 		const back = str((await readForm(request)).back, 300);
 		await run(env.DB, 'UPDATE club_files SET removed_at = ?, removed_by = ? WHERE key = ?', nowIso(), viewer.id, file.key);
-		redirect(303, back.startsWith('/') && !back.startsWith('//') ? back : '/photos');
+		redirect(303, safeRedirect(back, '/photos'));
 	}
 	if (params.path !== 'upload') error(404, 'Not found');
 	const places = await uploadPlaces(env.DB, viewer);

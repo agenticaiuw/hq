@@ -1,5 +1,5 @@
 import { redirect } from '@sveltejs/kit';
-import { isExec } from '$lib/perm';
+import { isExec, isOwner } from '$lib/perm';
 import { all, memberById, run } from '$lib/server/db';
 import { readForm, str } from '$lib/server/form';
 import { syncGithubOrg, triggerDiscordArchiveBackfill } from '$lib/server/archive';
@@ -77,7 +77,15 @@ export const actions: Actions = {
 			if (!Number.isFinite(n) || n < 0 || n > 168) redirect(303, '/settings?error=missing');
 			availableHours = Math.round(n * 2) / 2;
 		}
-		const discord = str(form.discord, 100);
+		const discord = str(form.discord, 100).trim();
+		if (discord) {
+			const norm = (s: string) => s.trim().toLowerCase().replace(/^@/, '').replace(/\s*\(.*\)$/, '').replace(/#\d{1,4}$/, '');
+			const want = norm(discord);
+			const others = await all<{ id: number; discord: string }>(env.DB, "SELECT id, discord FROM members WHERE active = 1 AND id != ? AND trim(COALESCE(discord, '')) != ''", viewer.id);
+			if (others.some((o) => o.discord.trim() === discord || (want && norm(o.discord) === want))) {
+				redirect(303, '/settings?error=exists');
+			}
+		}
 		await run(
 			env.DB,
 			'UPDATE members SET name = ?, major = ?, discord = ?, github = ?, available_hours = ? WHERE id = ?',
@@ -121,7 +129,7 @@ export const actions: Actions = {
 			}
 		}
 
-		const badgerRaw = form.badger_url !== undefined ? str(form.badger_url, 300) : cur.badger_url;
+		const badgerRaw = isOwner(viewer) && form.badger_url !== undefined ? str(form.badger_url, 300) : cur.badger_url;
 		await saveIntegrationsConfig(env.DB, {
 			badger_url: badgerRaw,
 			discord_exec_role: str(form.discord_exec_role, 80),

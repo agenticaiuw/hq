@@ -183,8 +183,6 @@ export function buildContent(input: Partial<Sections>) {
 				body: r.body,
 				link: r.linkLabel && r.linkHref ? { label: r.linkLabel, href: safeHref(r.linkHref) } : undefined
 			})),
-			eraLabel: String(s.reasons.eraLabel ?? ''),
-			eraBody: String(s.reasons.eraBody ?? ''),
 			valuesHeading: String(s.reasons.valuesHeading ?? ''),
 			values: (Array.isArray(s.reasons.values) ? s.reasons.values : []) as ClubValue[],
 			nonprofitHeading: String(s.reasons.nonprofitHeading ?? ''),

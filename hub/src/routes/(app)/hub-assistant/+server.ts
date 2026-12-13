@@ -1,7 +1,7 @@
 import { error } from '@sveltejs/kit';
-import { ERRORS, FLASH } from '$lib/ui';
+import { isExec } from '$lib/perm';
 import { all } from '$lib/server/db';
-import { availableTools, handleMcpMessage, type McpDispatch } from '$lib/server/mcp';
+import { availableTools, createMcpDispatch, handleMcpMessage } from '$lib/server/mcp';
 import type { RequestHandler } from './$types';
 
 const MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
@@ -30,27 +30,7 @@ export const POST: RequestHandler = async (event) => {
 	const context = String(body.context ?? '').trim().slice(0, 1800);
 	if (!prompt) return new Response(JSON.stringify({ type: 'error', message: 'Enter an instruction.' }) + '\n', { status: 400, headers: { 'content-type': 'application/x-ndjson' } });
 
-	const dispatch: McpDispatch = async (path, fields = {}) => {
-		if (!path.startsWith('/') || path.startsWith('//')) throw new Error('Path must start with /.');
-		const fd = new FormData();
-		for (const [k, v] of Object.entries(fields)) {
-			if (v == null) continue;
-			if (Array.isArray(v)) v.forEach((i) => i != null && fd.append(k, String(i)));
-			else if (typeof v === 'boolean') { if (v) fd.append(k, '1'); }
-			else fd.append(k, String(v));
-		}
-		const res = await event.fetch(path, { method: 'POST', headers: { Accept: 'application/json' }, body: fd, redirect: 'manual' });
-		const loc = res.headers.get('Location') ?? '';
-		if (res.status >= 300 && res.status < 400 && loc) {
-			const u = new URL(loc, event.url.origin);
-			const errKey = u.searchParams.get('error');
-			if (errKey) throw new Error(ERRORS[errKey] ?? `Action failed (${errKey}).`);
-			const okKey = u.searchParams.get('ok');
-			return { ok: true, notice: (okKey && FLASH[okKey]) || 'Done.', location: u.pathname + u.search };
-		}
-		if (!res.ok) throw new Error((await res.text().catch(() => '')).slice(0, 300) || `Action failed (${res.status}).`);
-		return (res.headers.get('Content-Type') ?? '').includes('application/json') ? res.json() : { ok: true, status: res.status };
-	};
+	const dispatch = createMcpDispatch(event);
 
 	const enc = new TextEncoder();
 	const stream = new ReadableStream({
@@ -58,9 +38,10 @@ export const POST: RequestHandler = async (event) => {
 			const emit = (obj: Record<string, unknown>) => ctrl.enqueue(enc.encode(JSON.stringify(obj) + '\n'));
 			try {
 				emit({ type: 'status', text: 'Loading Hub context…' });
+				const exec = isExec(viewer);
 				const [teams, subteams] = await Promise.all([
-					all<{ id: number; name: string }>(env.DB, 'SELECT id, name FROM teams WHERE archived = 0 ORDER BY name').catch(() => []),
-					all<{ id: number; team_id: number; name: string }>(env.DB, 'SELECT id, team_id, name FROM subteams WHERE archived = 0 ORDER BY name').catch(() => [])
+					all<{ id: number; name: string }>(env.DB, `SELECT id, name FROM teams WHERE archived = 0 ${exec ? '' : "AND kind != 'exec'"} ORDER BY name`).catch(() => []),
+					all<{ id: number; team_id: number; name: string }>(env.DB, `SELECT s.id, s.team_id, s.name FROM subteams s JOIN teams t ON t.id = s.team_id WHERE s.archived = 0 AND t.archived = 0 ${exec ? '' : "AND t.kind != 'exec'"} ORDER BY s.name`).catch(() => [])
 				]);
 				const teamSummary = teams
 					.map((t) => {

@@ -16,17 +16,30 @@ export const FILE_PART = 1024 * 1024;
 export const MEETING_FILE_BUDGET = 64 * FILE_PART;
 export const TOTAL_FILE_BUDGET = 256 * FILE_PART;
 
+export const MEETING_LIST_COLS = `m.id, m.team_id, m.kind, m.series_id, m.title, m.date, m.time, m.end_time, m.location, m.host_id, m.cohost_id, m.all_leads, m.created_by, m.reminded_day_for, m.reminded_soon_for, m.publish_website, '' AS agenda, '' AS notes, '' AS summary, '' AS doc_url, '' AS public_summary`;
+
+export const MEETING_HOME_SELECT = `SELECT ${MEETING_LIST_COLS}, tm.name AS team_name, tm.kind AS team_kind, ${HOST_NAMES}, ${MEETING_TEAMS_JSON} FROM meetings m JOIN teams tm ON tm.id = m.team_id`;
+
+export const UPCOMING_LIST_SELECT = `SELECT ${MEETING_LIST_COLS}, tm.name AS team_name, tm.kind AS team_kind, ${HOST_NAMES}, ${MEETING_TEAMS_JSON}, 0 AS present, 0 AS marked, 0 AS actions, 0 AS open_actions FROM meetings m JOIN teams tm ON tm.id = m.team_id`;
+
 export const LIST_SELECT = `
-	SELECT m.*, tm.name AS team_name, tm.kind AS team_kind, ${HOST_NAMES}, ${MEETING_TEAMS_JSON},
+	SELECT ${MEETING_LIST_COLS}, tm.name AS team_name, tm.kind AS team_kind, ${HOST_NAMES}, ${MEETING_TEAMS_JSON},
 		(SELECT COUNT(*) FROM attendance x WHERE x.meeting_id = m.id AND x.status IN ('present', 'late')) AS present,
 		(SELECT COUNT(*) FROM attendance x WHERE x.meeting_id = m.id) AS marked,
 		(SELECT COUNT(*) FROM tasks t WHERE t.meeting_id = m.id) AS actions,
 		(SELECT COUNT(*) FROM tasks t WHERE t.meeting_id = m.id AND t.status = 'open') AS open_actions
 	FROM meetings m JOIN teams tm ON tm.id = m.team_id`;
 
+const timeFmtCache = new Map<string, Intl.DateTimeFormat>();
+const timeFmt = (timeZone: string) => {
+	let f = timeFmtCache.get(timeZone);
+	if (!f) timeFmtCache.set(timeZone, (f = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })));
+	return f;
+};
+
 export const clubNow = (timeZone: string, now = new Date()) => ({
 	date: todayIn(timeZone, now),
-	time: new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now)
+	time: timeFmt(timeZone).format(now)
 });
 
 export function meetingTiming(m: Pick<Meeting, 'date' | 'time' | 'end_time'>, timeZone: string, now = new Date()) {
@@ -91,10 +104,16 @@ export function meetingFileType(name: string, bytes: ArrayBuffer, limit = FILE_L
 
 export async function loadMeeting(env: Env, v: Viewer, raw: string) {
 	const meetingId = id(raw);
-	const m = meetingId ? await meetingById(env.DB, meetingId) : null;
-	if (!m) return null;
-	const listed = !!(await first(env.DB, 'SELECT 1 FROM attendance WHERE meeting_id = ?1 AND member_id = ?2 UNION ALL SELECT 1 FROM meeting_invites WHERE meeting_id = ?1 AND member_id = ?2', m.id, v.id));
-	return canSeeMeeting(v, m, listed) ? m : null;
+	if (!meetingId) return null;
+	const row = await first<MeetingRow & { _listed?: number }>(
+		env.DB,
+		`${MEETING_SELECT.replace('SELECT m.*,', 'SELECT m.*, (EXISTS (SELECT 1 FROM attendance WHERE meeting_id = m.id AND member_id = ?2) OR EXISTS (SELECT 1 FROM meeting_invites WHERE meeting_id = m.id AND member_id = ?2)) AS _listed,')} WHERE m.id = ?1`,
+		meetingId,
+		v.id
+	);
+	if (!row) return null;
+	const { _listed, ...m } = row;
+	return canSeeMeeting(v, m as MeetingRow, !!_listed) ? (m as MeetingRow) : null;
 }
 
 export function readMeeting(form: Record<string, unknown>) {
@@ -180,14 +199,15 @@ export async function openCheckIns(db: D1Database, v: Viewer, zone: string, now 
 }
 
 export async function attendanceHistory(db: D1Database, m: MeetingRow, v: Viewer) {
-	const history = await all<MeetingRow>(
+	const history = await all<Pick<MeetingRow, 'id' | 'title' | 'date' | 'time' | 'end_time'>>(
 		db,
-		`${MEETING_SELECT} WHERE ${visible(v, MEETING_VISIBLE)} AND m.all_leads = ${m.all_leads ? 1 : 0} AND m.kind = ?2 AND (m.date, m.time, m.id) <= (?3, ?4, ?5)
+		`SELECT m.id, m.title, m.date, m.time, m.end_time FROM meetings m
+		 WHERE ${visible(v, MEETING_VISIBLE)} AND m.all_leads = ${m.all_leads ? 1 : 0} AND m.kind = ?2 AND (m.date, m.time, m.id) <= (?3, ?4, ?5)
 		 AND (?2 = 'event' OR EXISTS (SELECT 1 FROM meeting_teams mt WHERE mt.meeting_id = m.id AND mt.team_id IN (SELECT team_id FROM meeting_teams WHERE meeting_id = ?5)))
-		 ORDER BY m.date DESC, m.time DESC, m.id DESC`,
+		 ORDER BY m.date DESC, m.time DESC, m.id DESC LIMIT 40`,
 		v.id, m.kind, m.date, m.time, m.id
 	);
-	if (!history.some((x) => x.id === m.id)) history.unshift(m);
+	if (!history.some((x) => x.id === m.id)) history.unshift({ id: m.id, title: m.title, date: m.date, time: m.time, end_time: m.end_time });
 	const ids = JSON.stringify(history.map((x) => x.id));
 	const [rows, expected] = await Promise.all([
 		all<AttendanceRow>(db, 'SELECT * FROM attendance WHERE meeting_id IN (SELECT value FROM json_each(?))', ids),

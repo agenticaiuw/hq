@@ -6,16 +6,16 @@ import { loadIntegrationsStatus } from '$lib/server/integrations';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) => {
-	const channels = await listDiscordChannels(env.DB, v);
 	const q = (url.searchParams.get('q') ?? '').trim();
 	const before = (url.searchParams.get('before') ?? '').trim();
 	const requestedChannel = (url.searchParams.get('channel') ?? '').trim();
+	const [channels, status] = await Promise.all([
+		listDiscordChannels(env.DB, v),
+		isExec(v) ? loadIntegrationsStatus(env.DB) : Promise.resolve({} as Awaited<ReturnType<typeof loadIntegrationsStatus>>)
+	]);
 	const validChannel = requestedChannel && channels.some((c) => c.id === requestedChannel) ? requestedChannel : '';
 	const activeChannelId = validChannel || (!q && channels[0]?.id ? channels[0].id : '');
-	const [messages, status] = await Promise.all([
-		listDiscordMessages(env.DB, v, { channelId: activeChannelId || undefined, q: q || undefined, beforeId: before || undefined, limit: 60 }),
-		loadIntegrationsStatus(env.DB)
-	]);
+	const messages = await listDiscordMessages(env.DB, v, { channelId: activeChannelId || undefined, q: q || undefined, beforeId: before || undefined, limit: 60 });
 	const activeChannel = channels.find((c) => c.id === activeChannelId) ?? null;
 
 	return {

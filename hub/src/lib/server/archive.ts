@@ -1,9 +1,8 @@
 import { isExec } from '../perm.ts';
 import type { Env, Viewer } from '../types.ts';
-import { all, first, getMeta, nowIso, run, setMeta } from './db.ts';
-import { loadIntegrationsConfig, loadIntegrationsStatus } from './integrations.ts';
+import { all, batchRun, first, nowIso, run } from './db.ts';
+import { ghFetch, githubMemberMap, isValidGithubRepo, loadIntegrationsConfig, loadIntegrationsStatus, normalizeGithubRow, patchIntegrationsStatus, resolveBadgerUrl, upsertGithubStmt } from './integrations.ts';
 
-const STATUS_KEY = 'integrations_status';
 const GITHUB_ORG_INTERVAL_MS = 15 * 60_000;
 const MAX_CODE_BYTES = 256_000;
 const TEXT_EXT_RE = /\.(ts|tsx|js|jsx|mjs|cjs|svelte|py|rs|go|md|txt|sql|json|toml|ya?ml|css|scss|html|sh|bash|zsh|swift|kt|java|c|cc|cpp|h|hpp|rb|php|env\.example|gitignore|dockerfile)$/i;
@@ -84,11 +83,6 @@ export type GithubFileRow = {
 	snippet: string;
 	synced_at: string;
 };
-
-async function patchStatus(db: D1Database, patch: Record<string, string>) {
-	const cur = await loadIntegrationsStatus(db);
-	await setMeta(db, STATUS_KEY, JSON.stringify({ ...cur, ...patch })).catch(() => {});
-}
 
 // ---------- Discord Server Archive Ingestion & Queries ----------
 
@@ -211,9 +205,7 @@ export async function ingestDiscordSync(db: D1Database, payload: DiscordSyncPayl
 		stmts.push(db.prepare("UPDATE discord_messages SET deleted_at = ? WHERE id = ? AND deleted_at = ''").bind(now, String(delId)));
 	}
 
-	for (let i = 0; i < stmts.length; i += 40) {
-		await db.batch(stmts.slice(i, i + 40));
-	}
+	await batchRun(db, stmts);
 
 	if (payload.archiveStatus || channelsCount > 0 || messagesCount > 0) {
 		const counts = await first<{ ch: number; msg: number }>(
@@ -221,7 +213,7 @@ export async function ingestDiscordSync(db: D1Database, payload: DiscordSyncPayl
 			"SELECT (SELECT COUNT(*) FROM discord_channels) AS ch, (SELECT COUNT(*) FROM discord_messages WHERE deleted_at = '') AS msg"
 		).catch(() => null);
 		const summary = payload.archiveStatus || (counts ? `${counts.msg} messages across ${counts.ch} channels` : `${messagesCount} messages synced`);
-		await patchStatus(db, { discord_archive_synced_at: now, discord_archive_summary: summary });
+		await patchIntegrationsStatus(db, { discord_archive_synced_at: now, discord_archive_summary: summary });
 	}
 
 	return { channels: channelsCount, messages: messagesCount, deletes: deletesCount };
@@ -232,7 +224,7 @@ export async function triggerDiscordArchiveBackfill(
 	opts: { force?: boolean; statusOnly?: boolean } = {}
 ): Promise<{ ok: boolean; reason?: string; channels?: number; queued?: number; pushed?: number; channelsTotal?: number; channelsDone?: number; messagesPushed?: number }> {
 	const cfg = await loadIntegrationsConfig(env.DB);
-	const badgerUrl = (env.BADGER_URL || cfg.badger_url || '').trim().replace(/\/+$/, '');
+	const badgerUrl = await resolveBadgerUrl(env, cfg);
 	if (!badgerUrl || !env.BADGER_TOKEN) {
 		return { ok: false, reason: !badgerUrl ? 'Badger Bot URL is not configured yet.' : 'BADGER_TOKEN secret is not configured.' };
 	}
@@ -254,10 +246,12 @@ export async function triggerDiscordArchiveBackfill(
 export async function listDiscordChannels(db: D1Database, v: Viewer): Promise<DiscordChannelRow[]> {
 	return all<DiscordChannelRow>(
 		db,
-		`SELECT c.*,
-		   (SELECT COUNT(*) FROM discord_messages m WHERE m.channel_id = c.id AND m.deleted_at = '') AS message_count,
-		   (SELECT MAX(m.created_at) FROM discord_messages m WHERE m.channel_id = c.id AND m.deleted_at = '') AS last_at
+		`SELECT c.*, COALESCE(s.message_count, 0) AS message_count, s.last_at
 		 FROM discord_channels c
+		 LEFT JOIN (
+		   SELECT channel_id, COUNT(*) AS message_count, MAX(created_at) AS last_at
+		   FROM discord_messages WHERE deleted_at = '' GROUP BY channel_id
+		 ) s ON s.channel_id = c.id
 		 ${isExec(v) ? '' : 'WHERE c.is_private = 0'}
 		 ORDER BY COALESCE(NULLIF(c.category_name, ''), 'zzz') COLLATE NOCASE, c.position ASC, c.name COLLATE NOCASE`
 	).catch(() => []);
@@ -270,7 +264,7 @@ export async function listDiscordMessages(
 ): Promise<DiscordMessageRow[]> {
 	const clauses = ["m.deleted_at = ''"];
 	const params: (string | number)[] = [];
-	if (!isExec(v)) clauses.push('COALESCE(c.is_private, 0) = 0');
+	if (!isExec(v)) clauses.push('c.is_private = 0');
 	if (opts.channelId) { clauses.push('m.channel_id = ?'); params.push(opts.channelId); }
 	if (opts.memberId) { clauses.push('m.member_id = ?'); params.push(opts.memberId); }
 	if (opts.beforeId) { clauses.push('m.id < ?'); params.push(opts.beforeId); }
@@ -303,18 +297,6 @@ export function isMirrorableTextFile(path: string, size: number): boolean {
 	if (SKIP_PATH_RE.test(path)) return false;
 	const base = path.split('/').pop()?.toLowerCase() ?? '';
 	return TEXT_EXT_RE.test(path) || SPECIAL_TEXT_NAMES.has(base);
-}
-
-async function ghFetch(url: string, token: string, accept = 'application/vnd.github+json'): Promise<Response> {
-	const baseHeaders: Record<string, string> = { Accept: accept, 'User-Agent': 'agenticaiuw-hub' };
-	let res = await fetch(url, {
-		headers: token ? { ...baseHeaders, Authorization: `Bearer ${token}` } : baseHeaders,
-		signal: AbortSignal.timeout(12_000)
-	});
-	if (token && (res.status === 401 || res.status === 403 || res.status === 404)) {
-		res = await fetch(url, { headers: baseHeaders, signal: AbortSignal.timeout(12_000) });
-	}
-	return res;
 }
 
 type RawRepo = {
@@ -356,12 +338,12 @@ export async function syncGithubOrg(
 	const token = env.HIVE_DISPATCH_TOKEN || env.GITHUB_DISPATCH_TOKEN || '';
 	const syncedAt = nowIso();
 	const errors: string[] = [];
-	const memberRows = await all<{ id: number; github: string }>(env.DB, "SELECT id, github FROM members WHERE trim(COALESCE(github, '')) != ''").catch(() => []);
-	const memberByGithub = new Map(memberRows.map((m) => [m.github.trim().toLowerCase(), m.id]));
+	const memberByGithub = await githubMemberMap(env.DB).catch(() => new Map<string, number>());
 
 	let rawRepos: RawRepo[] = [];
 	if (opts.repoFilter) {
-		const res = await ghFetch(`https://api.github.com/repos/${opts.repoFilter}`, token).catch(() => null);
+		if (!isValidGithubRepo(opts.repoFilter)) return { ok: false, org, repos: 0, commits: 0, filesIndexed: 0, filesCached: 0, errors: ['Invalid repoFilter'] };
+		const res = await ghFetch(`https://api.github.com/repos/${opts.repoFilter.trim()}`, token).catch(() => null);
 		if (res?.ok) rawRepos = [(await res.json()) as RawRepo];
 		else errors.push(`${opts.repoFilter}: HTTP ${res?.status ?? 'err'}`);
 	} else {
@@ -371,7 +353,7 @@ export async function syncGithubOrg(
 	}
 
 	const existingRepos = new Map(
-		(await all<{ full_name: string; head_sha: string }>(env.DB, 'SELECT full_name, head_sha FROM github_repos').catch(() => [])).map((r) => [r.full_name.toLowerCase(), r.head_sha])
+		(await all<{ full_name: string; head_sha: string; pushed_at: string }>(env.DB, 'SELECT full_name, head_sha, pushed_at FROM github_repos').catch(() => [])).map((r) => [r.full_name.toLowerCase(), r])
 	);
 
 	let commitsTotal = 0;
@@ -383,9 +365,13 @@ export async function syncGithubOrg(
 		const fullName = (r.full_name ?? '').trim();
 		const branch = (r.default_branch ?? 'main').trim() || 'main';
 		if (!fullName || !r.html_url) continue;
+		const prevRepo = existingRepos.get(fullName.toLowerCase());
+		const prevSha = prevRepo?.head_sha ?? '';
+		const pushedAt = String(r.pushed_at ?? '');
+		if (!opts.force && prevRepo && prevSha && pushedAt && prevRepo.pushed_at === pushedAt) continue;
 
 		// 1. Fetch recent commits
-		let headSha = existingRepos.get(fullName.toLowerCase()) ?? '';
+		let headSha = prevSha;
 		const commitStmts: D1PreparedStatement[] = [];
 		const commitsRes = await ghFetch(`https://api.github.com/repos/${fullName}/commits?per_page=25`, token).catch(() => null);
 		if (commitsRes?.ok) {
@@ -422,7 +408,6 @@ export async function syncGithubOrg(
 		}
 
 		// 2. Fetch README if head changed or missing
-		const prevSha = existingRepos.get(fullName.toLowerCase()) ?? '';
 		const existingReadme = prevSha && prevSha === headSha
 			? (await first<{ readme: string }>(env.DB, 'SELECT readme FROM github_repos WHERE full_name = ?', fullName).catch(() => null))?.readme ?? ''
 			: '';
@@ -453,50 +438,24 @@ export async function syncGithubOrg(
 			Number(r.open_issues_count ?? 0),
 			headSha,
 			readme,
-			String(r.pushed_at ?? ''),
+			pushedAt,
 			syncedAt
 		);
-		for (let i = 0; i < commitStmts.length; i += 40) await env.DB.batch(commitStmts.slice(i, i + 40));
+		await batchRun(env.DB, commitStmts);
 
 		// 3. Sync PRs & issues for every org repo into github_items too
 		const issuesRes = await ghFetch(`https://api.github.com/repos/${fullName}/issues?state=all&sort=updated&direction=desc&per_page=30`, token).catch(() => null);
 		if (issuesRes?.ok) {
-			const issues = (await issuesRes.json().catch(() => [])) as Array<{
-				number?: number; title?: string; state?: string; draft?: boolean; html_url?: string; body?: string | null;
-				updated_at?: string; user?: { login?: string | null } | null; labels?: Array<{ name?: string } | string>;
-				pull_request?: { merged_at?: string | null } | null;
-			}>;
+			const issues = (await issuesRes.json().catch(() => [])) as Array<Parameters<typeof normalizeGithubRow>[1]>;
 			const itemStmts: D1PreparedStatement[] = [];
 			for (const raw of Array.isArray(issues) ? issues : []) {
-				const num = Number(raw.number);
-				if (!Number.isInteger(num) || !raw.title || !raw.html_url) continue;
-				const login = (raw.user?.login ?? '').trim();
-				const mergedAt = String(raw.pull_request?.merged_at ?? '').trim();
-				const labels = (raw.labels ?? []).map((l) => (typeof l === 'string' ? l : (l?.name ?? '')).trim()).filter(Boolean).slice(0, 10);
-				itemStmts.push(
-					env.DB
-						.prepare(
-							`INSERT INTO github_items (repo, number, kind, title, state, draft, merged_at, author_login, member_id, html_url, labels_json, body_snippet, updated_at, synced_at)
-							 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-							 ON CONFLICT(repo, number) DO UPDATE SET
-							   kind = excluded.kind, title = excluded.title, state = excluded.state, draft = excluded.draft,
-							   merged_at = excluded.merged_at, author_login = excluded.author_login, member_id = excluded.member_id,
-							   html_url = excluded.html_url, labels_json = excluded.labels_json, body_snippet = excluded.body_snippet,
-							   updated_at = excluded.updated_at, synced_at = excluded.synced_at`
-						)
-						.bind(
-							fullName, num, raw.pull_request ? 'pr' : 'issue', String(raw.title).trim().slice(0, 300),
-							mergedAt ? 'merged' : String(raw.state ?? 'open').toLowerCase(), raw.draft ? 1 : 0, mergedAt,
-							login, login ? (memberByGithub.get(login.toLowerCase()) ?? null) : null, String(raw.html_url),
-							JSON.stringify(labels), String(raw.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 500),
-							String(raw.updated_at ?? syncedAt), syncedAt
-						)
-				);
+				const item = normalizeGithubRow(fullName, raw, !!raw.pull_request, memberByGithub, syncedAt);
+				if (item) itemStmts.push(upsertGithubStmt(env.DB, item));
 			}
-			for (let i = 0; i < itemStmts.length; i += 40) await env.DB.batch(itemStmts.slice(i, i + 40));
+			await batchRun(env.DB, itemStmts);
 		}
 
-		// 4. Sync recursive git file tree & cache text source files in R2 (only changed SHAs!)
+		// 4. Sync recursive git file tree & cache text source files in R2 (only changed SHAs, in parallel chunks!)
 		const existingFiles = await all<{ path: string; sha: string; r2_key: string; snippet: string }>(
 			env.DB,
 			'SELECT path, sha, r2_key, snippet FROM github_files WHERE repo = ?',
@@ -522,31 +481,37 @@ export async function syncGithubOrg(
 			}
 		}
 
+		const pendingFetch: Array<{ path: string; sha: string; size: number }> = [];
+		const resolved = new Map<string, { r2Key: string; snippet: string }>();
 		for (const b of blobs) {
-			const p = b.path!;
-			const sha = String(b.sha ?? '');
-			const size = Number(b.size ?? 0);
-			const prev = existingFileMap.get(p);
-			let r2Key = prev && prev.sha === sha ? prev.r2_key : '';
-			let snippet = prev && prev.sha === sha ? prev.snippet : '';
-
-			if (!r2Key && isMirrorableTextFile(p, size) && filesCached < maxFiles && env.FILES) {
-				const encodedPath = p.split('/').map(encodeURIComponent).join('/');
-				const rawUrl = `https://raw.githubusercontent.com/${fullName}/${encodeURIComponent(branch)}/${encodedPath}`;
-				const rawRes = await fetch(rawUrl, {
-					headers: r.private && token ? { Authorization: `Bearer ${token}`, 'User-Agent': 'agenticaiuw-hub' } : { 'User-Agent': 'agenticaiuw-hub' },
-					signal: AbortSignal.timeout(8_000)
-				}).catch(() => null);
-				if (rawRes?.ok) {
+			const p = b.path!, sha = String(b.sha ?? ''), size = Number(b.size ?? 0), prev = existingFileMap.get(p);
+			const r2Key = prev && prev.sha === sha ? prev.r2_key : '';
+			const snippet = prev && prev.sha === sha ? prev.snippet : '';
+			resolved.set(p, { r2Key, snippet });
+			if (!r2Key && isMirrorableTextFile(p, size) && filesCached + pendingFetch.length < maxFiles && env.FILES) {
+				pendingFetch.push({ path: p, sha, size });
+			}
+		}
+		for (let i = 0; i < pendingFetch.length; i += 8) {
+			await Promise.all(
+				pendingFetch.slice(i, i + 8).map(async ({ path: p }) => {
+					const encodedPath = p.split('/').map(encodeURIComponent).join('/');
+					const rawUrl = `https://raw.githubusercontent.com/${fullName}/${encodeURIComponent(branch)}/${encodedPath}`;
+					const rawRes = await fetch(rawUrl, {
+						headers: r.private && token ? { Authorization: `Bearer ${token}`, 'User-Agent': 'agenticaiuw-hub' } : { 'User-Agent': 'agenticaiuw-hub' },
+						signal: AbortSignal.timeout(8_000)
+					}).catch(() => null);
+					if (!rawRes?.ok) return;
 					const text = await rawRes.text();
 					const key = `github-mirror/${fullName}/${p}`;
-					await env.FILES.put(key, text, { httpMetadata: { contentType: 'text/plain; charset=utf-8' } });
-					r2Key = key;
-					snippet = text.replace(/\s+/g, ' ').trim().slice(0, 420);
+					await env.FILES!.put(key, text, { httpMetadata: { contentType: 'text/plain; charset=utf-8' } });
+					resolved.set(p, { r2Key: key, snippet: text.replace(/\s+/g, ' ').trim().slice(0, 420) });
 					filesCached++;
-				}
-			}
-
+				})
+			);
+		}
+		for (const b of blobs) {
+			const p = b.path!, sha = String(b.sha ?? ''), size = Number(b.size ?? 0), cur = resolved.get(p)!;
 			fileStmts.push(
 				env.DB
 					.prepare(
@@ -555,17 +520,17 @@ export async function syncGithubOrg(
 						 ON CONFLICT(repo, path) DO UPDATE SET
 						   sha = excluded.sha, size = excluded.size, r2_key = excluded.r2_key, snippet = excluded.snippet, synced_at = excluded.synced_at`
 					)
-					.bind(fullName, p, sha, size, r2Key, snippet, syncedAt)
+					.bind(fullName, p, sha, size, cur.r2Key, cur.snippet, syncedAt)
 			);
 			filesIndexed++;
 		}
-		for (let i = 0; i < fileStmts.length; i += 40) await env.DB.batch(fileStmts.slice(i, i + 40));
+		await batchRun(env.DB, fileStmts);
 	}
 
 	const repoTotal = (await first<{ n: number }>(env.DB, 'SELECT COUNT(*) AS n FROM github_repos').catch(() => null))?.n ?? rawRepos.length;
 	const fileTotal = (await first<{ n: number }>(env.DB, 'SELECT COUNT(*) AS n FROM github_files').catch(() => null))?.n ?? filesIndexed;
 	const summary = `${repoTotal} repos · ${fileTotal} files mirrored (${commitsTotal} commits checked)`;
-	await patchStatus(env.DB, { github_org_synced_at: syncedAt, github_org_summary: summary });
+	await patchIntegrationsStatus(env.DB, { github_org_synced_at: syncedAt, github_org_summary: summary });
 	return { ok: errors.length === 0 || rawRepos.length > 0, org, repos: rawRepos.length, commits: commitsTotal, filesIndexed, filesCached, errors };
 }
 
@@ -573,51 +538,65 @@ export async function syncGithubOrgQuietly(env: Env): Promise<void> {
 	await syncGithubOrg(env, { force: false, maxFilesPerRun: 60 }).catch((e) => console.error('[github-org-sync]', e));
 }
 
-export function listGithubRepos(db: D1Database): Promise<GithubRepoRow[]> {
+export function listGithubRepos(db: D1Database, opts: { includePrivate?: boolean; includeReadme?: boolean } = {}): Promise<GithubRepoRow[]> {
+	const cols = opts.includeReadme === false
+		? `r.full_name, r.name, r.description, r.default_branch, r.language, r.html_url, r.private, r.archived, r.stargazers_count, r.open_issues_count, r.head_sha, '' AS readme, r.pushed_at, r.synced_at`
+		: 'r.*';
 	return all<GithubRepoRow>(
 		db,
-		`SELECT r.*,
+		`SELECT ${cols},
 		   (SELECT COUNT(*) FROM github_files f WHERE f.repo = r.full_name) AS file_count,
 		   (SELECT COUNT(*) FROM github_commits c WHERE c.repo = r.full_name) AS commit_count
 		 FROM github_repos r
+		 ${opts.includePrivate === false ? 'WHERE r.private = 0' : ''}
 		 ORDER BY r.archived ASC, r.pushed_at DESC, r.name COLLATE NOCASE`
 	).catch(() => []);
 }
 
-export function listGithubCommits(db: D1Database, opts: { repo?: string; memberId?: number; limit?: number } = {}): Promise<GithubCommitRow[]> {
+export const readGithubReadme = (db: D1Database, repo: string) =>
+	first<{ readme: string }>(db, 'SELECT readme FROM github_repos WHERE full_name = ? COLLATE NOCASE', repo).then((r) => r?.readme ?? '').catch(() => '');
+
+export function listGithubCommits(db: D1Database, opts: { repo?: string; memberId?: number; limit?: number; includePrivate?: boolean } = {}): Promise<GithubCommitRow[]> {
 	const clauses = ['1=1'];
 	const params: (string | number)[] = [];
-	if (opts.repo) { clauses.push('lower(c.repo) = lower(?)'); params.push(opts.repo); }
+	if (opts.includePrivate === false) clauses.push('COALESCE(r.private, 0) = 0');
+	if (opts.repo) { clauses.push('c.repo = ? COLLATE NOCASE'); params.push(opts.repo); }
 	if (opts.memberId) { clauses.push('c.member_id = ?'); params.push(opts.memberId); }
 	const limit = Math.max(1, Math.min(100, opts.limit ?? 30));
 	return all<GithubCommitRow>(
 		db,
-		`SELECT c.*, m.name AS member_name FROM github_commits c LEFT JOIN members m ON m.id = c.member_id
+		`SELECT c.*, m.name AS member_name FROM github_commits c LEFT JOIN members m ON m.id = c.member_id LEFT JOIN github_repos r ON r.full_name = c.repo
 		 WHERE ${clauses.join(' AND ')} ORDER BY c.committed_at DESC LIMIT ?`,
 		...params,
 		limit
 	).catch(() => []);
 }
 
-export function listGithubFiles(db: D1Database, repo: string, q?: string, limit = 500): Promise<GithubFileRow[]> {
-	const clauses = ['lower(repo) = lower(?)'];
+export function listGithubFiles(db: D1Database, repo: string, q?: string, limit = 500, includePrivate = true): Promise<GithubFileRow[]> {
+	const clauses = ['f.repo = ? COLLATE NOCASE'];
 	const params: (string | number)[] = [repo];
+	if (!includePrivate) clauses.push('COALESCE(r.private, 0) = 0');
 	if (q?.trim()) {
 		const like = `%${q.trim().toLowerCase()}%`;
-		clauses.push('(lower(path) LIKE ? OR lower(snippet) LIKE ?)');
+		clauses.push('(lower(f.path) LIKE ? OR lower(f.snippet) LIKE ?)');
 		params.push(like, like);
 	}
 	return all<GithubFileRow>(
 		db,
-		`SELECT * FROM github_files WHERE ${clauses.join(' AND ')} ORDER BY path COLLATE NOCASE LIMIT ?`,
+		`SELECT f.* FROM github_files f LEFT JOIN github_repos r ON r.full_name = f.repo WHERE ${clauses.join(' AND ')} ORDER BY f.path COLLATE NOCASE LIMIT ?`,
 		...params,
 		Math.max(1, Math.min(1000, limit))
 	).catch(() => []);
 }
 
-export async function readGithubFile(env: Env, repo: string, path: string): Promise<{ file: GithubFileRow; content: string; truncated?: boolean } | null> {
-	const row = await first<GithubFileRow>(env.DB, 'SELECT * FROM github_files WHERE lower(repo) = lower(?) AND path = ?', repo, path).catch(() => null);
-	if (!row) return null;
+export async function readGithubFile(env: Env, repo: string, path: string, includePrivate = true): Promise<{ file: GithubFileRow; content: string; truncated?: boolean } | null> {
+	const row = await first<GithubFileRow & { is_private?: number }>(
+		env.DB,
+		`SELECT f.*, COALESCE(r.private, 0) AS is_private FROM github_files f LEFT JOIN github_repos r ON r.full_name = f.repo WHERE f.repo = ? COLLATE NOCASE AND f.path = ?`,
+		repo,
+		path
+	).catch(() => null);
+	if (!row || (!includePrivate && row.is_private)) return null;
 	if (row.r2_key && env.FILES) {
 		const obj = await env.FILES.get(row.r2_key).catch(() => null);
 		if (obj) return { file: row, content: await obj.text() };

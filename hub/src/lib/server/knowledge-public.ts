@@ -32,13 +32,13 @@ export const topicForSection = (db: D1Database, key: string) =>
 
 export type TeamDirectoryLink = { teamId: number; name: string; short: string; k: string; line: string; heads: string[]; slug: string | null };
 
-export async function publicFields(db: D1Database, pageId: number, editable: boolean) {
+export async function publicFields(db: D1Database, pageId: number, editable: boolean, preloadedFeed?: Awaited<ReturnType<typeof siteFeed>>) {
 	const keys = await all<{ section: string; sort: number }>(db, 'SELECT section, sort FROM kb_website_fields WHERE page_id=? ORDER BY sort, section', pageId)
 		.catch(() => all<{ section: string }>(db, 'SELECT section FROM kb_website_fields WHERE page_id=?', pageId).then((r) => r.map((x, i) => ({ ...x, sort: i }))));
 	if (!keys.length) return [];
 	const hasTeams = keys.some((k) => k.section === 'teams');
 	const [{ sections }, teams, board, config, teamPages] = await Promise.all([
-		siteFeed(db), editable || hasTeams ? hubTeams(db) : [], editable ? boardPeople(db) : [], loadKbConfig(db),
+		preloadedFeed ? Promise.resolve(preloadedFeed) : siteFeed(db), editable || hasTeams ? hubTeams(db) : [], editable ? boardPeople(db) : [], loadKbConfig(db),
 		hasTeams ? all<{ team_id: number; slug: string }>(db, "SELECT team_id, slug FROM kb_pages WHERE team_id IS NOT NULL AND removed_at = ''") : Promise.resolve([])
 	]);
 	const slugByTeam = new Map(teamPages.map((p) => [p.team_id, p.slug])), order = new Map(keys.map((k, i) => [k.section, i]));
@@ -99,10 +99,10 @@ export async function savePublicFields(request: Request, env: Env, viewer: Viewe
 	return saveSectionForm(request, env, viewer, key, `/handbook/${slug}`, slug);
 }
 
-export async function standalonePublicField(db: D1Database, sectionKey: 'events' | 'board', editable: boolean) {
+export async function standalonePublicField(db: D1Database, sectionKey: 'events' | 'board', editable: boolean, preloadedFeed?: Awaited<ReturnType<typeof siteFeed>>) {
 	const base = SECTIONS.find((s) => s.key === sectionKey);
 	if (!base) return null;
-	const [{ sections }, teams, board, config, { data, row }] = await Promise.all([siteFeed(db), editable ? hubTeams(db) : [], editable ? boardPeople(db) : [], loadKbConfig(db), sectionData(db, sectionKey)]);
+	const [{ sections }, teams, board, config, { data, row }] = await Promise.all([preloadedFeed ? Promise.resolve(preloadedFeed) : siteFeed(db), editable ? hubTeams(db) : [], editable ? boardPeople(db) : [], loadKbConfig(db), sectionData(db, sectionKey)]);
 	const section = applySectionOverrides(base, config);
 	if (editable && section.key === 'board') data.members = (data.members as Data[]).map((m) => ({ ...m, member: m.member ?? board.find((b) => b.name === m.name)?.id }));
 	return { section, display: section.key === 'board' ? sections.board : data, teamLinks: [] as TeamDirectoryLink[], editor: editable ? { data, base: row?.id ?? 0, teams, board } : null };

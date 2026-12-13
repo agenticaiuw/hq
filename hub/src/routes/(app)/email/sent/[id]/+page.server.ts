@@ -1,7 +1,7 @@
 import { error, redirect } from '@sveltejs/kit';
+import { isExec } from '$lib/perm';
 import { first } from '$lib/server/db';
-import { id } from '$lib/server/form';
-import { businessOnly } from '$lib/server/form';
+import { businessOnly, id } from '$lib/server/form';
 import type { PageServerLoad } from './$types';
 
 type LogRow = { id: number; to_email: string; subject: string; kind: string; status: string; error: string; created_at: string; html: string; bcc: string };
@@ -15,7 +15,7 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer 
 	businessOnly(viewer);
 	const emailId = /^[0-9]+$/.test(params.id) ? id(params.id) : null;
 	const r = emailId ? await first<LogRow>(env.DB, "SELECT * FROM email_log WHERE id = ? AND kind != 'login'", emailId) : null;
-	if (!r) error(404, 'Not found');
+	if (!r || (!isExec(viewer) && r.kind !== 'inbox')) error(404, 'Not found');
 	const linked =
 		r.kind === 'inbox'
 			? await first<{ thread_id: number }>(

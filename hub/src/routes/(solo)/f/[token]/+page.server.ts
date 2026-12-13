@@ -1,6 +1,7 @@
 import { error, redirect } from '@sveltejs/kit';
 import { renderSVG } from 'uqr';
-import { sessionMember } from '$lib/server/auth';
+import { canSeeMeeting, isExec } from '$lib/perm';
+import { sessionMember, sessionViewer } from '$lib/server/auth';
 import { first, loadViewer, meetingById, memberByEmail, nowIso } from '$lib/server/db';
 import { isEmail, readForm, str } from '$lib/server/form';
 import { bare, formUrl, questionsOf, RATINGS } from '$lib/meetings';
@@ -49,7 +50,8 @@ export const load: PageServerLoad = async (event) => {
 };
 
 export const actions: Actions = {
-	default: async ({ params, request, locals: { env } }) => {
+	default: async (event) => {
+		const { params, request, locals: { env } } = event;
 		const { f, m } = await openForm(env, params.token);
 		if (f.closed) redirect(303, `/f/${f.token}`);
 		const form = await readForm(request);
@@ -61,11 +63,19 @@ export const actions: Actions = {
 			const value = str(form[`a_${q.id}`], 2000);
 			if (q.kind === 'rating' ? RATINGS.includes(value) : value) answers[q.id] = value;
 		}
-		const member = await memberByEmail(env.DB, email);
+		const [member, signedIn, existing] = await Promise.all([
+			memberByEmail(env.DB, email),
+			sessionViewer(event),
+			first<{ id: number }>(env.DB, 'SELECT id FROM form_responses WHERE form_id = ? AND email = ?', f.id, email)
+		]);
+		const canOverwrite = !existing || (!!signedIn && (signedIn.email.toLowerCase() === email || isExec(signedIn)));
+		if (!canOverwrite) redirect(303, `/f/${f.token}?error=duplicate`);
 		const memberId = member?.active ? member.id : null;
+		// Only auto-record attendance on public club events or when the signed-in member already has visibility to this meeting.
+		const canMarkAttendance = !!memberId && (m.kind === 'event' || (!!signedIn && signedIn.id === memberId && canSeeMeeting(signedIn, m, false)));
 		await env.DB.batch([
 			env.DB.prepare(`INSERT INTO form_responses (form_id, name, email, member_id, answers) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (form_id, email) DO UPDATE SET name = ?2, member_id = ?4, answers = ?5, updated_at = ?6`).bind(f.id, name, email, memberId, JSON.stringify(answers), nowIso()),
-			...(memberId ? [env.DB.prepare("INSERT OR IGNORE INTO attendance (meeting_id, member_id, status) VALUES (?, ?, 'present')").bind(m.id, memberId)] : [])
+			...(canMarkAttendance ? [env.DB.prepare("INSERT OR IGNORE INTO attendance (meeting_id, member_id, status) VALUES (?, ?, 'present')").bind(m.id, memberId)] : [])
 		]);
 		return { title: 'Thanks', thanks: name.split(' ')[0] };
 	}

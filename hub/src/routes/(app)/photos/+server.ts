@@ -147,7 +147,7 @@ export const POST: RequestHandler = async ({ request, url, locals: { env, viewer
 	const files = form.getAll('file').filter((x): x is File => x instanceof File && x.size > 0);
 	if (!files.length) return fail('missing');
 	if (files.some((f) => f.size > UPLOAD_LIMIT)) return fail('too-large', 413);
-	if (files.some((f) => !f.type.startsWith('image/'))) return fail('invalid-type', 400);
+	if (files.some((f) => !/^image\/(jpeg|png|gif|webp|avif)$/i.test(f.type))) return fail('invalid-type', 400);
 
 	const uploads: { name: string; type: string; bytes: ArrayBuffer }[] = [];
 	for (const f of files) {

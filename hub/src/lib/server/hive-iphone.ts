@@ -1,3 +1,4 @@
+import { hmac } from './auth.ts';
 import { all, first, nowIso, run } from './db.ts';
 import type { Env, Member } from '../types.ts';
 
@@ -16,17 +17,6 @@ export type HiveIphoneRow = {
 export type PublishedPhone = { version: string; build: number; install: string; devices: Set<string> };
 export type ProfilePayload = { udid: string; challenge: string; product: string; version: string; deviceName: string };
 export type RegisterResult = { ok: true; status: 'ready' | 'building' } | { ok: false; code: 'udid' | 'limit' | 'cap' | 'token' | 'dispatch'; message: string };
-
-const b64url = (bytes: ArrayBuffer | Uint8Array) => {
-	let s = '';
-	for (const b of bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)) s += String.fromCharCode(b);
-	return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-};
-
-async function hmac(secret: string, data: string) {
-	const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-	return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
-}
 
 export const validUdid = (udid: string) => {
 	const s = udid.trim();

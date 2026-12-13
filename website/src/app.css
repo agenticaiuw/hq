@@ -14,7 +14,6 @@
 	--font-mono: 'Baloo 2', 'Figtree', ui-sans-serif, system-ui, sans-serif;
 
 	--ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
-	--ease-in-out-expo: cubic-bezier(0.87, 0, 0.13, 1);
 	--ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
@@ -36,21 +35,11 @@
 	--red: #d1121b;
 	--red-hover: #e2202a;
 	--glow: 255 107 95;
-	--accent-bright: #ff9b91;
-	--accent-deep: #9e1c20;
 	--accent-surface: #2a1714;
 	--accent-border: #5a2b26;
 
 	--cream: #f6f1e6;
 	--ink: #1d1b19;
-	--badger: #aaa49c;
-	--blue: #8dbcf0;
-	--blue-fill: #5f97d6;
-	--blue-surface: #172230;
-	--gold: #f0b43a;
-	--gold-surface: #2b2212;
-	--green: #7cc488;
-	--green-surface: #16261a;
 
 	--r-sm: 12px;
 	--r: 18px;
@@ -143,8 +132,6 @@ p { text-wrap: pretty; }
 	letter-spacing: -0.035em;
 }
 
-.font-display { font-family: var(--font-display); }
-
 .eyebrow {
 	font-family: var(--font-display);
 	font-size: 0.95rem;
@@ -171,8 +158,6 @@ p { text-wrap: pretty; }
 	color: var(--fg);
 }
 .tag-pill.red { background: var(--red); border-color: var(--red); color: #fff; }
-.tag-pill.blue { background: var(--blue-surface); border-color: #2c4560; color: var(--blue); }
-.tag-pill.gold { background: var(--gold-surface); border-color: #57441d; color: var(--gold); }
 
 /* Buttons: soft pills with a little lift. */
 .btn {
@@ -206,28 +191,6 @@ p { text-wrap: pretty; }
 	border-radius: var(--r-lg);
 	background: var(--surface);
 	box-shadow: var(--shadow);
-}
-
-.rule {
-	height: 1px;
-	background: linear-gradient(90deg, var(--line-strong), transparent);
-}
-
-/* Numbered badge, used for the "five reasons" list. */
-.index-numeral {
-	display: inline-grid;
-	place-items: center;
-	width: 2.6rem;
-	height: 2.6rem;
-	border-radius: 999px;
-	background: var(--accent-surface);
-	border: 1.5px solid var(--accent-border);
-	font-family: var(--font-display);
-	font-size: 1.05rem;
-	font-weight: 700;
-	line-height: 1;
-	font-variant-numeric: tabular-nums;
-	color: var(--accent);
 }
 
 /* ---------- scroll-reveal: visible by default, JS opts in ---------- */

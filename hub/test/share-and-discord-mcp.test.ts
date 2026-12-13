@@ -8,10 +8,10 @@ function fakeDb() {
 	const sql = new DatabaseSync(':memory:');
 	sql.exec(`CREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, discord TEXT NOT NULL, active INTEGER NOT NULL);
 		INSERT INTO members VALUES
-			(1, 'Evan Liu', 'eliu59@wisc.edu', 'exec', 'evan1liu', 1),
-			(2, 'Numeric User', 'num@wisc.edu', 'member', '123456789012345678', 1),
-			(3, 'With Nick', 'nick@wisc.edu', 'member', '@slinkpeach (Jagger)', 1),
-			(4, 'Inactive User', 'old@wisc.edu', 'member', 'inactive_u', 0);`);
+			(1, 'Alex Rivera', 'alex@example.edu', 'exec', 'alexdev', 1),
+			(2, 'Numeric User', 'num@example.edu', 'member', '123456789012345678', 1),
+			(3, 'With Nick', 'nick@example.edu', 'member', '@samhandle (Sam)', 1),
+			(4, 'Inactive User', 'old@example.edu', 'member', 'inactive_u', 0);`);
 	return {
 		prepare: (q: string) => ({
 			bind: (..._p: unknown[]) => ({
@@ -39,10 +39,10 @@ test('isLinkPreviewBot detects Discord and rejects regular browsers', () => {
 
 test('findMemberByDiscord matches verified Discord ID or username only, and ignores inactive members', async () => {
 	const db = fakeDb();
-	assert.equal(normalizeDiscordHandle('@Evan1Liu#0001'), 'evan1liu');
-	assert.equal((await findMemberByDiscord(db, { id: '999999999999999999', username: 'evan1liu' }))?.id, 1);
+	assert.equal(normalizeDiscordHandle('@AlexDev#0001'), 'alexdev');
+	assert.equal((await findMemberByDiscord(db, { id: '999999999999999999', username: 'alexdev' }))?.id, 1);
 	assert.equal((await findMemberByDiscord(db, { id: '123456789012345678', username: 'other' }))?.id, 2);
-	assert.equal((await findMemberByDiscord(db, { id: '111111111111111111', username: 'slinkpeach' }))?.id, 3);
+	assert.equal((await findMemberByDiscord(db, { id: '111111111111111111', username: 'samhandle' }))?.id, 3);
 	assert.equal(await findMemberByDiscord(db, { id: '111111111111111111', username: 'inactive_u' }), null);
 	assert.equal(await findMemberByDiscord(db, { id: '111111111111111111', username: 'stranger' }), null);
 });

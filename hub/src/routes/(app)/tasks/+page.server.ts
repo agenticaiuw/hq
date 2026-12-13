@@ -2,7 +2,8 @@ import { readSurveyResponse } from '$lib/server/teams';
 import { error, redirect } from '@sveltejs/kit';
 import { boardLog, boardTaskHref, boardTasks } from '$lib/server/tasks';
 import { isDate, isTime, todayIn } from '$lib/dates';
-import { activeMembers, all, first, groupStats, logTask, nowIso, roster, run, TASK_ON_TEAM, TASK_SELECT, taskById, teams, teamsByMember } from '$lib/server/db';
+import { activeMembers, all, first, groupStats, logTask, nowIso, roster, run, TASK_ON_TEAM, TASK_SELECT, TASK_VISIBLE, taskById, teams, teamsByMember, visible } from '$lib/server/db';
+import { safeRedirect } from '$lib/server/auth';
 import { id, list, readForm, str } from '$lib/server/form';
 import { canAssign, canCompleteTask, canManageTask, canSeeTask, isExec } from '$lib/perm';
 import { notifyAssigned } from '$lib/server/reminders';
@@ -18,8 +19,9 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 	const team = id(url.searchParams.get('team'));
 	const q = (url.searchParams.get('q') ?? '').trim().slice(0, 100);
 
-	const where = ['1 = 1'];
-	const params: (string | number)[] = [];
+	const exec = isExec(v);
+	const where = [visible(v, TASK_VISIBLE)];
+	const params: (string | number)[] = [v.id];
 	const bind = (value: string | number) => `?${params.push(value)}`;
 	if (status === 'open') where.push("t.status = 'open'");
 	else if (status === 'overdue') where.push(`t.status = 'open' AND t.due_date < ${bind(today)}`);
@@ -34,8 +36,9 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 		all<TaskRow>(env.DB, `${TASK_SELECT} WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 300`, ...params),
 		activeMembers(env.DB),
 		teams(env.DB),
-		boardTasks(env.DB, v.id, { team, assignee, status, q, today })
+		boardTasks(env.DB, v.id, { team, assignee, status, q, today, excludeExec: !exec })
 	]);
+	const visibleTeams = exec ? teamList : teamList.filter((t) => t.kind !== 'exec');
 	return {
 		title: 'Tasks',
 		active: 'tasks' as const,
@@ -45,10 +48,10 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 		team,
 		q,
 		// One row per person's daily task, however many days of it are open.
-		tasks: foldDaily(tasks).map((task) => (canSeeTask(v, task) ? task : { ...task, meeting_title: null })),
+		tasks: foldDaily(tasks),
 		groups: await groupStats(env.DB, tasks),
-		people: roster(people),
-		teamList: teamList.map(({ id, name }) => ({ id, name })),
+		people: exec ? roster(people) : roster(people).map(({ id, name }) => ({ id, name, email: '' })),
+		teamList: visibleTeams.map(({ id, name }) => ({ id, name })),
 		sharedTasks
 	};
 };
@@ -143,27 +146,38 @@ export const actions: Actions = {
 			const task = await taskById(env.DB, taskId);
 			if (!task) continue;
 			if (op === 'done' && canCompleteTask(v, task) && task.status !== 'done') {
-				await run(env.DB, "UPDATE tasks SET status = 'done', board_in_progress = 0, completed_at = ? WHERE id = ?", now, task.id);
-				await logTask(env.DB, task.id, v.id, 'done', '');
+				await env.DB.batch([
+					env.DB.prepare("UPDATE tasks SET status = 'done', board_in_progress = 0, completed_at = ?, updated_at = ? WHERE id = ?").bind(now, now, task.id),
+					logTask(env.DB, task.id, v.id, 'done', '')
+				]);
 				count++;
 			} else if (op === 'open' && canCompleteTask(v, task) && task.status !== 'open') {
-				await run(env.DB, "UPDATE tasks SET status = 'open', completed_at = NULL WHERE id = ?", task.id);
-				await logTask(env.DB, task.id, v.id, 'reopened', '');
+				await env.DB.batch([
+					env.DB.prepare("UPDATE tasks SET status = 'open', completed_at = NULL, updated_at = ? WHERE id = ?").bind(now, task.id),
+					logTask(env.DB, task.id, v.id, 'reopened', '')
+				]);
 				count++;
 			} else if (op === 'in_progress' && canCompleteTask(v, task) && task.status === 'open') {
-				await run(env.DB, 'UPDATE tasks SET board_in_progress = 1 WHERE id = ?', task.id);
+				await env.DB.batch([
+					env.DB.prepare('UPDATE tasks SET board_in_progress = 1, updated_at = ? WHERE id = ?').bind(now, task.id),
+					logTask(env.DB, task.id, v.id, 'progress', '')
+				]);
 				count++;
 			} else if (op === 'drop' && canManageTask(v, task) && task.status !== 'dropped') {
-				await run(env.DB, "UPDATE tasks SET status = 'dropped', board_in_progress = 0 WHERE id = ?", task.id);
-				await logTask(env.DB, task.id, v.id, 'dropped', '');
+				await env.DB.batch([
+					env.DB.prepare("UPDATE tasks SET status = 'dropped', board_in_progress = 0, updated_at = ? WHERE id = ?").bind(now, task.id),
+					logTask(env.DB, task.id, v.id, 'dropped', '')
+				]);
 				count++;
 			} else if (op === 'due' && isDate(due) && canManageTask(v, task) && task.due_date !== due) {
-				await run(env.DB, 'UPDATE tasks SET due_date = ? WHERE id = ?', due, task.id);
-				await logTask(env.DB, task.id, v.id, 'due_changed', `${task.due_date} → ${due}`);
+				await env.DB.batch([
+					env.DB.prepare('UPDATE tasks SET due_date = ?, updated_at = ? WHERE id = ?').bind(due, now, task.id),
+					logTask(env.DB, task.id, v.id, 'due_changed', `${task.due_date} → ${due}`)
+				]);
 				count++;
 			}
 		}
 		if (request.headers.get('accept')?.includes('application/json')) return { ok: true, count };
-		redirect(303, back.startsWith('/') ? back : '/');
+		redirect(303, safeRedirect(back));
 	}
 };

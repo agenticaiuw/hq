@@ -3,9 +3,8 @@ import { formatVoteSummary, scopeLabel, statusLabel } from '$lib/decisions';
 import { qualifiedMeetingTitle } from '$lib/meetings';
 import { todayIn } from '$lib/dates';
 import { canRunBusiness, isExec } from '$lib/perm';
-import { all, BUSINESS_TEAM } from '$lib/server/db';
+import { all, BUSINESS_TEAM, MEETING_VISIBLE, visible } from '$lib/server/db';
 import { listVisibleDecisions } from '$lib/server/decisions';
-import { earliestThreadDate } from '$lib/server/inbox';
 import { semanticSearchHub, syncHubEmbeddings, type EmbedKind } from '$lib/server/embeddings';
 import { pagesFor as kbPagesFor } from '$lib/server/knowledge';
 import { SECTIONS } from '$lib/server/site';
@@ -92,13 +91,19 @@ export const GET: RequestHandler = async ({ url, locals: { env, viewer: v } }) =
 	const want = (k: HubLinkItem['kind']) => kind === 'all' || kind === k;
 	const today = todayIn(env.TIMEZONE);
 
-	const pSql = sqlAnd(tokens, ['name', 'email', 'title', 'major']);
-	const tmSql = sqlAnd(tokens, ['name']);
+	const pSql = sqlAnd(tokens, exec ? ['name', 'email', 'title', 'major'] : ['name', 'title', 'major']);
 	const stSql = sqlAnd(tokens, ['s.name', 't.name']);
 	const tSql = sqlAnd(tokens, ['t.title', 'a.name', "COALESCE(tm.name, '')", "COALESCE(t.details, '')"]);
-	const bSql = sqlAnd(tokens, ['b.title', "COALESCE(b.details, '')", 'tm.name', "COALESCE((SELECT group_concat(m.name, ' ') FROM board_task_people bp JOIN members m ON m.id = bp.member_id WHERE bp.task_id = b.id), '')"]);
-	const mSql = sqlAnd(tokens, ['m.title', 'm.date', "COALESCE(tm.name, '')"]);
-	const cSql = sqlAnd(tokens, ['name', 'organization', 'scope', 'kind', 'status', 'email', 'outcome', 'notes', "COALESCE((SELECT group_concat(p.name || ' ' || p.role || ' ' || p.email, ' ') FROM outreach_people p WHERE p.outreach_id = outreach.id), '')"]);
+	const bClauses = tokens.map(() => `(lower(b.title) LIKE ? OR lower(COALESCE(b.details, '')) LIKE ? OR lower(tm.name) LIKE ? OR EXISTS (SELECT 1 FROM board_task_people bp JOIN members m ON m.id = bp.member_id WHERE bp.task_id = b.id AND lower(m.name) LIKE ?))`);
+	const bParams = tokens.flatMap((t) => Array(4).fill(`%${t}%`));
+	const mParams: (string | number)[] = [v.id];
+	const mBind = (val: string | number) => `?${mParams.push(val)}`;
+	const mClause = tokens.length
+		? tokens.map((t) => `(lower(m.title) LIKE ${mBind(`%${t}%`)} OR lower(m.date) LIKE ${mBind(`%${t}%`)} OR lower(COALESCE(tm.name, '')) LIKE ${mBind(`%${t}%`)})`).join(' AND ')
+		: '1=1';
+	const mToday = mBind(today);
+	const cClauses = tokens.map(() => `(lower(name) LIKE ? OR lower(organization) LIKE ? OR lower(scope) LIKE ? OR lower(kind) LIKE ? OR lower(status) LIKE ? OR lower(email) LIKE ? OR lower(outcome) LIKE ? OR lower(notes) LIKE ? OR EXISTS (SELECT 1 FROM outreach_people p WHERE p.outreach_id = outreach.id AND (lower(p.name) LIKE ? OR lower(p.role) LIKE ? OR lower(p.email) LIKE ?)))`);
+	const cParams = tokens.flatMap((t) => Array(11).fill(`%${t}%`));
 	const fSql = sqlAnd(tokens, ['f.name', 'f.folder', "COALESCE(f.photo_group, '')", "COALESCE(t.name, '')"]);
 	const aSql = sqlAnd(tokens, ['a.title', 'a.body', "COALESCE(t.name, '')"]);
 	const gSql = sqlAnd(tokens, ['g.title', 'g.repo', 'g.author_login', 'CAST(g.number AS TEXT)', 'g.body_snippet']);
@@ -108,27 +113,27 @@ export const GET: RequestHandler = async ({ url, locals: { env, viewer: v } }) =
 	const eClauses = tokens.map(() => `(lower(t.subject) LIKE ? OR EXISTS (SELECT 1 FROM inbox_messages m WHERE m.thread_id = t.id AND (lower(m.from_name) LIKE ? OR lower(m.from_email) LIKE ? OR lower(m.to_emails) LIKE ? OR lower(m.cc_emails) LIKE ? OR lower(m.text) LIKE ?)))`);
 	const eParams = tokens.flatMap((t) => Array(6).fill(`%${t}%`));
 
-	const [allActiveTeams, people, teams, subteams, kbPages, siteVarRows, tasks, boardTasks, meetings, emails, contacts, files, decisions, announcements, githubItems, githubRepos, githubFiles, discordMsgs, semanticHits] = await Promise.all([
-		want('page') ? all<{ id: number; name: string; kind: string; is_business: number }>(db, `SELECT id, name, kind, COALESCE(is_business, 0) AS is_business FROM teams WHERE archived = 0 ${exec ? '' : "AND kind != 'exec'"} ORDER BY name`).catch(() => []) : [],
+	const [allActiveTeams, people, subteams, kbPages, siteVarRows, tasks, boardTasks, meetings, emails, contacts, files, decisions, announcements, githubItems, githubRepos, githubFiles, discordMsgs, semanticHits] = await Promise.all([
+		want('page') || want('team') ? all<{ id: number; name: string; kind: string; is_business: number }>(db, `SELECT id, name, kind, COALESCE(is_business, 0) AS is_business FROM teams WHERE archived = 0 ${exec ? '' : "AND kind != 'exec'"} ORDER BY name`).catch(() => []) : [],
 		want('person') ? all<{ id: number; name: string; email: string; title: string }>(db, `SELECT id, name, email, COALESCE(title, '') AS title FROM members WHERE active = 1 AND ${pSql.clause} ORDER BY name LIMIT 8`, ...pSql.params).catch(() => []) : [],
-		want('team') ? all<{ id: number; name: string; kind: string }>(db, `SELECT id, name, kind FROM teams WHERE archived = 0 ${exec ? '' : "AND kind != 'exec'"} AND ${tmSql.clause} ORDER BY name LIMIT 8`, ...tmSql.params).catch(() => []) : [],
-		want('subteam') ? all<{ id: number; team_id: number; team_name: string; name: string }>(db, `SELECT s.id, s.team_id, t.name AS team_name, s.name FROM subteams s JOIN teams t ON t.id = s.team_id WHERE s.archived = 0 AND t.archived = 0 AND ${stSql.clause} ORDER BY t.name, s.name LIMIT 8`, ...stSql.params).catch(() => []) : [],
+		want('subteam') ? all<{ id: number; team_id: number; team_name: string; name: string }>(db, `SELECT s.id, s.team_id, t.name AS team_name, s.name FROM subteams s JOIN teams t ON t.id = s.team_id WHERE s.archived = 0 AND t.archived = 0 ${exec ? '' : "AND t.kind != 'exec'"} AND ${stSql.clause} ORDER BY t.name, s.name LIMIT 8`, ...stSql.params).catch(() => []) : [],
 		want('kb') ? kbPagesFor(db, v).then((ps) => ps.filter((p) => matchesAll(`${p.title} ${p.slug} ${p.area ?? ''}`, tokens)).slice(0, 8)).catch(() => []) : [],
 		want('kb') && tokens.length ? all<{ section: string; slug: string; title: string }>(db, `SELECT f.section, p.slug, p.title FROM kb_website_fields f JOIN kb_pages p ON p.id = f.page_id WHERE p.removed_at = ''`).catch(() => []) : [],
 		want('task') ? all<{ id: number; title: string; assignee: string; due_date: string; status: string }>(db, `SELECT t.id, t.title, a.name AS assignee, t.due_date, t.status FROM tasks t JOIN members a ON a.id = t.assignee_id LEFT JOIN teams tm ON tm.id = t.team_id WHERE ${tokens.length ? "t.status != 'dropped'" : "t.status = 'open'"} AND ${tSql.clause} ${exec ? '' : 'AND (t.assignee_id = ? OR t.team_id IN (SELECT value FROM json_each(?)))'} ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END, CASE WHEN t.status = 'open' THEN t.due_date END ASC, t.due_date DESC, t.id DESC LIMIT ${kind === 'task' || boost.has('task') ? 16 : 8}`, ...tSql.params, ...(exec ? [] : [v.id, teamJson])).catch(() => []) : [],
-		want('board') ? all<{ id: string; title: string; team_name: string; due_date: string; status: string; assignees: string }>(db, `SELECT b.id, b.title, tm.name AS team_name, b.due_date, b.status, COALESCE((SELECT group_concat(m.name, ', ') FROM board_task_people bp JOIN members m ON m.id = bp.member_id WHERE bp.task_id = b.id), '') AS assignees FROM board_tasks b JOIN teams tm ON tm.id = b.team_id WHERE ${tokens.length ? "b.status != 'dropped'" : "b.status != 'done' AND b.status != 'dropped'"} AND ${bSql.clause} ${exec ? '' : 'AND b.team_id IN (SELECT value FROM json_each(?))'} ORDER BY CASE WHEN b.status != 'done' THEN 0 ELSE 1 END, CASE WHEN b.status != 'done' THEN b.due_date END ASC, b.due_date DESC, b.created_at DESC LIMIT ${kind === 'board' || boost.has('board') ? 12 : 6}`, ...bSql.params, ...(exec ? [] : [teamJson])).catch(() => []) : [],
-		want('meeting') ? all<{ id: number; title: string; date: string; all_leads: number; kind: string; team_name: string | null }>(db, `SELECT m.id, m.title, m.date, m.all_leads, m.kind, tm.name AS team_name FROM meetings m LEFT JOIN teams tm ON tm.id = m.team_id WHERE ${mSql.clause} ${exec ? '' : "AND (m.team_id IN (SELECT value FROM json_each(?)) OR m.kind = 'event')"} ORDER BY CASE WHEN m.date >= ? THEN 0 ELSE 1 END, CASE WHEN m.date >= ? THEN m.date END ASC, m.date DESC, m.id DESC LIMIT ${kind === 'meeting' ? 30 : 5}`, ...mSql.params, ...(exec ? [] : [teamJson]), today, today).catch(() => []) : [],
-		want('email') && business ? all<{ id: number; subject: string; last_at: string; sender: string }>(db, `SELECT t.id, t.subject, t.last_at, COALESCE((SELECT COALESCE(NULLIF(m.from_name, ''), m.from_email) FROM inbox_messages m WHERE m.thread_id = t.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), '') AS sender FROM inbox_threads t WHERE t.merged_into IS NULL ${eClauses.length ? `AND ${eClauses.join(' AND ')}` : ''} ORDER BY t.last_at DESC, t.id DESC LIMIT ${kind === 'email' ? 12 : 4}`, ...eParams).catch(() => []) : [],
-		want('contact') && business ? all<{ id: number; name: string; organization: string; scope: string; kind: string; status: string; amount: string }>(db, `SELECT id, name, organization, scope, kind, status, amount FROM outreach WHERE ${cSql.clause} ORDER BY CASE WHEN priority = 'Focus' THEN 0 ELSE 1 END, updated_at DESC LIMIT ${kind === 'contact' || boost.has('contact') ? 12 : 8}`, ...cSql.params).catch(() => []) : [],
+		want('board') ? all<{ id: string; title: string; team_name: string; due_date: string; status: string; assignees: string }>(db, `SELECT b.id, b.title, tm.name AS team_name, b.due_date, b.status, COALESCE((SELECT group_concat(m.name, ', ') FROM board_task_people bp JOIN members m ON m.id = bp.member_id WHERE bp.task_id = b.id), '') AS assignees FROM board_tasks b JOIN teams tm ON tm.id = b.team_id WHERE ${tokens.length ? "b.status != 'dropped'" : "b.status != 'done' AND b.status != 'dropped'"} ${bClauses.length ? `AND ${bClauses.join(' AND ')}` : ''} ${exec ? '' : 'AND b.team_id IN (SELECT value FROM json_each(?))'} ORDER BY CASE WHEN b.status != 'done' THEN 0 ELSE 1 END, CASE WHEN b.status != 'done' THEN b.due_date END ASC, b.due_date DESC, b.created_at DESC LIMIT ${kind === 'board' || boost.has('board') ? 12 : 6}`, ...bParams, ...(exec ? [] : [teamJson])).catch(() => []) : [],
+		want('meeting') ? all<{ id: number; title: string; date: string; all_leads: number; kind: string; team_name: string | null }>(db, `SELECT m.id, m.title, m.date, m.all_leads, m.kind, tm.name AS team_name FROM meetings m LEFT JOIN teams tm ON tm.id = m.team_id WHERE ${mClause} AND ${visible(v, MEETING_VISIBLE)} ORDER BY CASE WHEN m.date >= ${mToday} THEN 0 ELSE 1 END, CASE WHEN m.date >= ${mToday} THEN m.date END ASC, m.date DESC, m.id DESC LIMIT ${kind === 'meeting' ? 30 : 5}`, ...mParams).catch(() => []) : [],
+		want('email') && business ? all<{ id: number; subject: string; last_at: string; first_at: string; sender: string }>(db, `SELECT t.id, t.subject, t.last_at, COALESCE((SELECT MIN(m.created_at) FROM inbox_messages m WHERE m.thread_id = t.id), t.last_at) AS first_at, COALESCE((SELECT COALESCE(NULLIF(m.from_name, ''), m.from_email) FROM inbox_messages m WHERE m.thread_id = t.id ORDER BY m.created_at DESC, m.id DESC LIMIT 1), '') AS sender FROM inbox_threads t WHERE t.merged_into IS NULL ${eClauses.length ? `AND ${eClauses.join(' AND ')}` : ''} ORDER BY t.last_at DESC, t.id DESC LIMIT ${kind === 'email' ? 12 : 4}`, ...eParams).catch(() => []) : [],
+		want('contact') && business ? all<{ id: number; name: string; organization: string; scope: string; kind: string; status: string; amount: string }>(db, `SELECT id, name, organization, scope, kind, status, amount FROM outreach ${cClauses.length ? `WHERE ${cClauses.join(' AND ')}` : ''} ORDER BY CASE WHEN priority = 'Focus' THEN 0 ELSE 1 END, updated_at DESC LIMIT ${kind === 'contact' || boost.has('contact') ? 12 : 8}`, ...cParams).catch(() => []) : [],
 		want('file') ? all<{ key: string; name: string; folder: string; team_name: string | null }>(db, `SELECT f.key, f.name, f.folder, t.name AS team_name FROM club_files f LEFT JOIN teams t ON t.id = f.team_id WHERE f.removed_at = '' AND ${fSql.clause} ${exec ? '' : 'AND (f.team_id IS NULL OR f.team_id IN (SELECT value FROM json_each(?)))'} ORDER BY f.updated_at DESC LIMIT 8`, ...fSql.params, ...(exec ? [] : [teamJson])).catch(() => []) : [],
 		want('decision') ? listVisibleDecisions(db, v, { status: 'all', limit: 60 }).then((rs) => rs.filter((d) => matchesAll(`${d.title} ${d.rule} ${d.rationale} ${d.team_name ?? ''} ${d.owner_name ?? ''} ${d.scope} ${d.status}`, tokens)).slice(0, kind === 'decision' || boost.has('decision') ? 16 : 6)).catch(() => []) : [],
 		want('announcement') ? all<{ id: number; title: string; team_name: string | null; created_at: string }>(db, `SELECT a.id, a.title, t.name AS team_name, a.created_at FROM announcements a LEFT JOIN teams t ON t.id = a.team_id WHERE ${exec ? '1=1' : "(a.team_id IS NULL OR t.kind != 'exec')"} AND ${aSql.clause} ORDER BY a.pinned DESC, a.created_at DESC LIMIT ${kind === 'announcement' || boost.has('announcement') ? 12 : 5}`, ...aSql.params).catch(() => []) : [],
-		want('github') ? all<{ repo: string; number: number; kind: string; title: string; state: string; author_login: string; html_url: string }>(db, `SELECT g.repo, g.number, g.kind, g.title, g.state, g.author_login, g.html_url FROM github_items g WHERE ${gSql.clause} ORDER BY g.updated_at DESC LIMIT ${kind === 'github' || boost.has('github') ? 16 : 6}`, ...gSql.params).catch(() => []) : [],
-		want('code') ? all<{ full_name: string; description: string; language: string }>(db, `SELECT r.full_name, r.description, r.language FROM github_repos r WHERE ${grSql.clause} ORDER BY r.pushed_at DESC LIMIT 6`, ...grSql.params).catch(() => []) : [],
-		want('code') && tokens.length ? all<{ repo: string; path: string }>(db, `SELECT f.repo, f.path FROM github_files f WHERE ${cfSql.clause} ORDER BY f.repo, f.path LIMIT ${kind === 'code' || boost.has('code') ? 14 : 6}`, ...cfSql.params).catch(() => []) : [],
-		want('discord') && tokens.length ? all<{ id: string; channel_id: string; channel_name: string; author_name: string; content: string; created_at: string }>(db, `SELECT m.id, m.channel_id, COALESCE(c.name, m.channel_id) AS channel_name, m.author_name, m.content, m.created_at FROM discord_messages m LEFT JOIN discord_channels c ON c.id = m.channel_id WHERE m.deleted_at = '' ${exec ? '' : 'AND COALESCE(c.is_private, 0) = 0'} AND ${dSql.clause} ORDER BY m.created_at DESC LIMIT ${kind === 'discord' || boost.has('discord') ? 14 : 5}`, ...dSql.params).catch(() => []) : [],
+		want('github') ? all<{ repo: string; number: number; kind: string; title: string; state: string; author_login: string; html_url: string }>(db, `SELECT g.repo, g.number, g.kind, g.title, g.state, g.author_login, g.html_url FROM github_items g LEFT JOIN github_repos r ON r.full_name = g.repo WHERE ${exec ? '1=1' : 'COALESCE(r.private, 0) = 0'} AND ${gSql.clause} ORDER BY g.updated_at DESC LIMIT ${kind === 'github' || boost.has('github') ? 16 : 6}`, ...gSql.params).catch(() => []) : [],
+		want('code') ? all<{ full_name: string; description: string; language: string }>(db, `SELECT r.full_name, r.description, r.language FROM github_repos r WHERE ${exec ? '1=1' : 'r.private = 0'} AND ${grSql.clause} ORDER BY r.pushed_at DESC LIMIT 6`, ...grSql.params).catch(() => []) : [],
+		want('code') && tokens.length ? all<{ repo: string; path: string }>(db, `SELECT f.repo, f.path FROM github_files f LEFT JOIN github_repos r ON r.full_name = f.repo WHERE ${exec ? '1=1' : 'COALESCE(r.private, 0) = 0'} AND ${cfSql.clause} ORDER BY f.repo, f.path LIMIT ${kind === 'code' || boost.has('code') ? 14 : 6}`, ...cfSql.params).catch(() => []) : [],
+		want('discord') && tokens.length ? all<{ id: string; channel_id: string; channel_name: string; author_name: string; content: string; created_at: string }>(db, `SELECT m.id, m.channel_id, COALESCE(c.name, m.channel_id) AS channel_name, m.author_name, m.content, m.created_at FROM discord_messages m LEFT JOIN discord_channels c ON c.id = m.channel_id WHERE m.deleted_at = '' ${exec ? '' : 'AND c.is_private = 0'} AND ${dSql.clause} ORDER BY m.created_at DESC LIMIT ${kind === 'discord' || boost.has('discord') ? 14 : 5}`, ...dSql.params).catch(() => []) : [],
 		useSemantic && rawQ.length >= 2 && env.AI ? semanticSearchHub(env, v, rawQ.toLowerCase(), (kind as EmbedKind | 'all') || 'all', 10).catch(() => []) : []
 	]);
+	const teams = want('team') ? allActiveTeams.filter((t) => matchesAll(t.name, tokens)).slice(0, 8) : [];
 
 	const matchedPages: HubLinkItem[] = [];
 	if (want('page')) {
@@ -152,7 +157,7 @@ export const GET: RequestHandler = async ({ url, locals: { env, viewer: v } }) =
 
 	const buckets: Record<HubLinkItem['kind'], HubLinkItem[]> = {
 		page: matchedPages.slice(0, kind === 'page' ? 20 : 6),
-		person: people.map((p) => ({ kind: 'person', id: String(p.id), title: p.name, subtitle: [p.title, p.email].filter(Boolean).join(' · '), href: `/people/${p.id}` })),
+		person: people.map((p) => ({ kind: 'person', id: String(p.id), title: p.name, subtitle: [p.title, exec ? p.email : ''].filter(Boolean).join(' · '), href: `/people/${p.id}` })),
 		team: teams.map((t) => ({ kind: 'team', id: String(t.id), title: t.name, subtitle: t.kind === 'exec' ? 'Exec team' : 'Team', href: `/teams/${t.id}` })),
 		subteam: subteams.map((s) => ({ kind: 'subteam', id: String(s.id), title: `${s.team_name} · ${s.name}`, subtitle: `Subteam of ${s.team_name}`, href: `/teams/${s.team_id}/subteams/${s.id}` })),
 		contact: contacts.map((c) => ({ kind: 'contact', id: String(c.id), title: c.organization && c.name ? `${c.organization} (${c.name})` : c.organization || c.name, subtitle: [c.scope, c.kind, c.status, c.amount].filter(Boolean).join(' · ') || 'Outreach', href: `/outreach/${c.id}` })),
@@ -186,18 +191,11 @@ export const GET: RequestHandler = async ({ url, locals: { env, viewer: v } }) =
 		}),
 		update: [],
 		file: files.map((f) => ({ kind: 'file', id: f.key, title: f.name, subtitle: [f.team_name || 'Club file', f.folder].filter(Boolean).join(' · '), href: `/files/${encodeURIComponent(f.key)}` })),
-		email: []
-	};
-
-	if (emails.length) {
-		const msgs = await all<{ thread_id: number; created_at: string; text: string }>(db, `SELECT thread_id, created_at, text FROM inbox_messages WHERE thread_id IN (${emails.map(() => '?').join(', ')})`, ...emails.map((e) => e.id)).catch(() => []);
-		const byThread = new Map<number, { created_at: string; text: string }[]>();
-		for (const m of msgs) (byThread.get(m.thread_id) ?? byThread.set(m.thread_id, []).get(m.thread_id)!).push(m);
-		buckets.email = emails.map((e) => {
-			const date = earliestThreadDate(byThread.get(e.id) ?? [], e.last_at);
+		email: emails.map((e) => {
+			const date = (e.first_at || e.last_at || '').slice(0, 10);
 			return { kind: 'email', id: String(e.id), title: e.subject || '(no subject)', subtitle: [e.sender, date ? `Started ${date}` : ''].filter(Boolean).join(' · '), href: `/email/${e.id}` };
-		});
-	}
+		})
+	};
 
 	const baseOrder: HubLinkItem['kind'][] = ['page', 'announcement', 'decision', 'contact', 'person', 'team', 'subteam', 'kb', 'code', 'github', 'discord', 'task', 'board', 'meeting', 'file', 'email', 'update'];
 	const orderedKinds = [...baseOrder.filter((k) => boost.has(k)), ...baseOrder.filter((k) => !boost.has(k))];

@@ -40,11 +40,12 @@ export const boardTask = (db: D1Database, viewer: number, taskId: string) => fir
 export function boardTasks(
 	db: D1Database,
 	viewer: number,
-	options: { team?: number | null; teamIds?: number[]; subteam?: number | null; subteams?: number[]; assignee?: number | null; createdBy?: number | null; excludeAssignee?: number | null; assignedOnly?: boolean; status?: string; openOrDoneSince?: string; q?: string; today?: string } = {}
+	options: { team?: number | null; teamIds?: number[]; subteam?: number | null; subteams?: number[]; assignee?: number | null; createdBy?: number | null; excludeAssignee?: number | null; assignedOnly?: boolean; excludeExec?: boolean; status?: string; openOrDoneSince?: string; q?: string; today?: string } = {}
 ) {
 	const params: (string | number)[] = [viewer];
 	const bind = (v: string | number) => `?${params.push(v)}`;
 	const where: string[] = [];
+	if (options.excludeExec) where.push("t.kind != 'exec'");
 	if (options.team) where.push(`b.team_id = ${bind(options.team)}`);
 	if (options.teamIds) where.push(`b.team_id IN (SELECT value FROM json_each(${bind(JSON.stringify(options.teamIds))}))`);
 	if (options.subteam) where.push(`EXISTS (SELECT 1 FROM board_task_subteams x WHERE x.task_id = b.id AND x.subteam_id = ${bind(options.subteam)})`);

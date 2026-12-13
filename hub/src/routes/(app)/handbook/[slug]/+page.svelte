@@ -5,7 +5,6 @@
 	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { surveyPath } from '$lib/ui';
-	import AgendaDocEditor from '$lib/components/AgendaDocEditor.svelte';
 	import Backlinks from '$lib/components/Backlinks.svelte';
 	import CommentThread from '$lib/components/CommentThread.svelte';
 	import CommitHistory from '$lib/components/CommitHistory.svelte';
@@ -28,7 +27,7 @@
 	const here = $derived(`/handbook/${p.slug}`);
 	const canEdit = $derived(data.editable && !data.old);
 	const exec = $derived(isExec(data.viewer));
-	const canEditSettings = $derived(exec && !data.old && !!data.structure);
+	const canEditSettings = $derived(exec && !data.old);
 	const hasBlocks = $derived(data.fields.length > 0 || !!data.teamWebsite);
 	const editingText = $derived(canEdit && (page.url.searchParams.has('edit') || !!form?.duplicate));
 	const editingLayout = $derived(canEditSettings && (page.url.searchParams.has('layout') || !!form?.layoutErrors));
@@ -305,14 +304,18 @@
 				<textarea class="doc-raw" maxlength={100000} value={currentTab.body} oninput={(e) => onTabBodyChange(currentTab.id, e.currentTarget.value)}></textarea>
 			{:else}
 				{#key currentTab.id}
-					<AgendaDocEditor
-						mode="doc"
-						teamId={data.team?.id ?? 0}
-						value={currentTab.body}
-						placeholder="Start writing… (type / to insert links or formatting)"
-						onChange={(html, imm) => onTabBodyChange(currentTab.id, html, imm)}
-						onSaveNow={() => void runAutosave(false)}
-					/>
+					{#await import('$lib/components/AgendaDocEditor.svelte')}
+						<p class="hint">Loading editor…</p>
+					{:then { default: AgendaDocEditor }}
+						<AgendaDocEditor
+							mode="doc"
+							teamId={data.team?.id ?? 0}
+							value={currentTab.body}
+							placeholder="Start writing… (type / to insert links or formatting)"
+							onChange={(html, imm) => onTabBodyChange(currentTab.id, html, imm)}
+							onSaveNow={() => void runAutosave(false)}
+						/>
+					{/await}
 				{/key}
 			{/if}
 			<div class="doc-save-bar">

@@ -115,6 +115,10 @@ export async function createDecision(db: D1Database, v: Viewer, input: DecisionW
 	let scope = normalizeScope(input.scope);
 	const teamId = scope === 'team' ? posId(input.teamId) : null;
 	if (scope === 'team' && !teamId) scope = 'club';
+	if (!isExec(v)) {
+		if (scope === 'exec') throw new Error('Only execs can propose Exec Board decisions');
+		if (scope === 'team' && (!teamId || !v.leadOf.has(teamId))) throw new Error('You can only propose team decisions for teams you lead');
+	}
 
 	const president = isPresident(v);
 	let status = normalizeStatus(input.status ?? 'proposed');
@@ -126,6 +130,11 @@ export async function createDecision(db: D1Database, v: Viewer, input: DecisionW
 	}
 
 	const now = nowIso(), replacesId = posId(input.replacesId), sourceRoundId = posId(input.sourceRoundId);
+	if (replacesId) {
+		const target = await getDecisionById(db, v, replacesId);
+		if (!target) throw new Error('Target decision not found');
+		if (status === 'active' && !president && !canManageDecision(v, target)) throw new Error('You do not have permission to supersede that decision');
+	}
 	const res = await run(
 		db,
 		`INSERT INTO club_decisions (title, rule, rationale, scope, team_id, status, owner_id, decided_on, review_on, source_meeting_id, source_round_id, vote_summary, decided_how, replaces_id, kb_slug, created_by, updated_by, created_at, updated_at)
@@ -150,7 +159,7 @@ export async function createDecision(db: D1Database, v: Viewer, input: DecisionW
 export async function castDecisionVote(db: D1Database, v: Viewer, decisionId: number, rawVote: string, reason = ''): Promise<DecisionVoteStats> {
 	const existing = await requireDecision(db, v, decisionId);
 	if (!canVoteOnDecision(v, existing)) throw new Error('You cannot vote on this decision');
-	if (isPastDecision(existing.status)) throw new Error('Voting is closed on past decisions');
+	if (existing.status !== 'proposed') throw new Error('Voting is only open on proposed decisions');
 	const vote = normalizeDecisionVote(rawVote);
 	if (!vote) throw new Error('Pick Yes, Refine, or No');
 	const cleanReason = reason.trim().slice(0, 600);
@@ -166,8 +175,13 @@ export async function castDecisionVote(db: D1Database, v: Viewer, decisionId: nu
 
 export async function confirmDecision(db: D1Database, v: Viewer, decisionId: number, zone = 'America/Chicago'): Promise<DecisionRow> {
 	const existing = await requireDecision(db, v, decisionId);
+	if (existing.status !== 'proposed') throw new Error('Only proposed decisions can be confirmed');
 	const president = isPresident(v);
 	if (!president && !canManageDecision(v, existing)) throw new Error('You do not have permission to confirm this decision');
+	if (existing.replaces_id) {
+		const target = await getDecisionById(db, v, existing.replaces_id);
+		if (!target || (!president && !canManageDecision(v, target))) throw new Error('You do not have permission to supersede the target decision');
+	}
 	const stats = await syncVoteSummary(db, decisionId);
 	if (!stats.hasMajority && !president) throw new Error('A majority vote (>50% Yes) is required to confirm this decision (only the President can override)');
 	const now = nowIso();
@@ -241,11 +255,13 @@ export async function updateDecision(db: D1Database, v: Viewer, id: number, patc
 export async function proposeOrApplyOverturn(db: D1Database, v: Viewer, oldId: number, replacement: DecisionWriteInput & { presidentImmediate?: boolean }, zone = 'America/Chicago') {
 	const existing = await requireDecision(db, v, oldId);
 	if (!isExec(v) && v.leadOf.size === 0) throw new Error('Only execs and team leads can propose overturning a decision');
-	const immediate = !!replacement.presidentImmediate && isPresident(v);
+	const president = isPresident(v);
+	const immediate = !!replacement.presidentImmediate && president;
 	const created = await createDecision(db, v, {
 		...replacement,
-		scope: replacement.scope ?? existing.scope,
-		teamId: replacement.teamId !== undefined ? replacement.teamId : existing.team_id,
+		// Only President may re-scope an overturn; everyone else inherits the target decision's scope.
+		scope: president ? (replacement.scope ?? existing.scope) : existing.scope,
+		teamId: president ? (replacement.teamId !== undefined ? replacement.teamId : existing.team_id) : existing.team_id,
 		ownerId: replacement.ownerId ?? existing.owner_id,
 		status: immediate ? 'active' : 'proposed',
 		decidedHow: immediate ? 'president_override' : '',
@@ -285,35 +301,54 @@ export async function promoteRoundToDecision(
 		voteSummary: stats.summary, decidedHow: canAuto ? (stats.hasMajority ? 'majority_vote' : 'president_decision') : '',
 		replacesId: opts.replacesId ?? null
 	}, zone);
-	for (const mv of mappedVotes) {
-		await run(db, 'INSERT OR REPLACE INTO club_decision_votes (decision_id, member_id, vote, reason, voted_at) VALUES (?, ?, ?, ?, ?)', created.id, mv.member_id, mv.vote, mv.reason, mv.voted_at);
+	if (mappedVotes.length) {
+		await db.batch(
+			mappedVotes.map((mv) =>
+				db.prepare('INSERT OR REPLACE INTO club_decision_votes (decision_id, member_id, vote, reason, voted_at) VALUES (?, ?, ?, ?, ?)')
+					.bind(created.id, mv.member_id, mv.vote, mv.reason, mv.voted_at)
+			)
+		);
 	}
 	return { id: created.id, status: created.status, voteSummary: stats.summary, hasMajority: stats.hasMajority };
 }
 
-export async function meetingDecisionBlocks(db: D1Database, v: Viewer, meetingId: number, agendaHtml = ''): Promise<Record<number, LiveDecisionBlock>> {
-	const byId = new Map<number, DecisionRow>((await decisionsFromMeeting(db, v, meetingId)).map((d) => [d.id, d]));
+export async function meetingDecisionBlocks(db: D1Database, v: Viewer, meetingId: number, agendaHtml = '', preloaded?: DecisionRow[]): Promise<Record<number, LiveDecisionBlock>> {
+	const byId = new Map<number, DecisionRow>((preloaded ?? (await decisionsFromMeeting(db, v, meetingId))).map((d) => [d.id, d]));
+	const missingIds: number[] = [];
 	for (const m of agendaHtml.matchAll(/data-hub-block="decision"[^>]*data-id="(\d+)"|data-id="(\d+)"[^>]*data-hub-block="decision"/gi)) {
 		const eid = Number(m[1] ?? m[2]);
-		if (eid > 0 && !byId.has(eid)) {
-			const extra = await getDecisionById(db, v, eid);
-			if (extra) byId.set(extra.id, extra);
-		}
+		if (eid > 0 && !byId.has(eid) && !missingIds.includes(eid)) missingIds.push(eid);
 	}
+	if (missingIds.length) {
+		const extras = await all<DecisionRow>(db, `${DECISION_SELECT} WHERE d.id IN (${missingIds.map(() => '?').join(', ')})`, ...missingIds).catch(() => []);
+		for (const d of extras) if (canSeeDecision(v, d)) byId.set(d.id, d);
+	}
+	const ids = [...byId.keys()];
+	if (!ids.length) return {};
+	const allVotes = await all<DecisionVoteRow>(
+		db,
+		`SELECT dv.id, dv.decision_id, dv.member_id, m.name AS member_name, dv.vote, dv.reason, dv.voted_at
+		 FROM club_decision_votes dv JOIN members m ON m.id = dv.member_id
+		 WHERE dv.decision_id IN (${ids.map(() => '?').join(', ')})
+		 ORDER BY CASE dv.vote WHEN 'disagree' THEN 0 WHEN 'tweak' THEN 1 ELSE 2 END, dv.voted_at ASC`,
+		...ids
+	).catch(() => []);
+	const votesByDec = new Map<number, DecisionVoteRow[]>();
+	for (const row of allVotes) (votesByDec.get(row.decision_id) ?? votesByDec.set(row.decision_id, []).get(row.decision_id)!).push(row);
 	const out: Record<number, LiveDecisionBlock> = {};
 	const pres = isPresident(v);
-	await Promise.all([...byId.values()].map(async (d) => {
-		const votes = await listDecisionVotes(db, d.id);
+	for (const d of byId.values()) {
+		const votes = votesByDec.get(d.id) ?? [];
 		const mine = votes.find((r) => r.member_id === v.id) ?? null;
 		out[d.id] = {
 			id: d.id, title: d.title, rule: d.rule, scope: d.scope, teamId: d.team_id, scopeLabel: scopeLabel(d),
 			status: d.status, decidedHow: d.decided_how, ownerName: d.owner_name ?? '',
 			stats: computeVoteStats(votes), myVote: mine ? { vote: mine.vote, reason: mine.reason } : null,
 			votes: votes.map((r) => ({ id: r.id, memberId: r.member_id, name: r.member_name, vote: r.vote, reason: r.reason })),
-			canVote: canVoteOnDecision(v, d) && !isPastDecision(d.status),
+			canVote: canVoteOnDecision(v, d) && d.status === 'proposed',
 			canManage: canManageDecision(v, d), isPresident: pres
 		};
-	}));
+	}
 	return out;
 }
 

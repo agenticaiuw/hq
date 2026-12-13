@@ -39,50 +39,6 @@ export function fileLimit(input, limit = 8 * 1024 * 1024) {
 /** Submit a form as soon as a <select> inside it changes. */
 export const submitOnSelect = (form) => listen(on(form, 'change', (e) => e.target.tagName === 'SELECT' && form.requestSubmit()));
 
-/** Drag a Kanban card to another column to move it. */
-export function kanban(board) {
-	let dragged = null;
-	const clear = () => board.querySelectorAll('.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
-	const colOf = (e) => {
-		const col = e.target.closest('[data-board-stage]');
-		return dragged && col && board.contains(col) ? col : null;
-	};
-	return listen(
-		on(board, 'dragstart', (e) => {
-			const card = e.target.closest('[data-board-draggable]');
-			if (!card || !board.contains(card)) return;
-			dragged = card;
-			card.classList.add('is-dragging');
-			e.dataTransfer.effectAllowed = 'move';
-			e.dataTransfer.setData('text/plain', 'task');
-		}),
-		on(board, 'dragover', (e) => {
-			const col = colOf(e);
-			if (!col) return;
-			e.preventDefault();
-			e.dataTransfer.dropEffect = 'move';
-			clear();
-			col.classList.add('is-drop-target');
-		}),
-		on(board, 'drop', (e) => {
-			const col = colOf(e);
-			if (!col) return;
-			e.preventDefault();
-			const form = dragged.querySelector('[data-board-move]');
-			const select = form?.querySelector('select[name="status"]');
-			if (select && select.value !== col.dataset.boardStage) {
-				select.value = col.dataset.boardStage;
-				form.requestSubmit();
-			}
-		}),
-		on(board, 'dragend', () => {
-			dragged?.classList.remove('is-dragging');
-			dragged = null;
-			clear();
-		})
-	);
-}
-
 /** Tabs switching panels in place. `{ url: true }` keeps history in sync. */
 export function tabs(group, opts = {}) {
 	const list = [...group.querySelectorAll(opts.url ? ':scope > [role="tablist"] > [role="tab"]' : '[role="tab"]')];
@@ -130,8 +86,6 @@ export function opensDialog(button, id) {
 		on(button, 'click', () => {
 			const dialog = document.getElementById(id);
 			if (!(dialog instanceof HTMLDialogElement)) return;
-			const status = id === 'new-team-task' && dialog.querySelector('input[name="status"]');
-			if (status) status.value = button.dataset.boardAdd ?? 'open';
 			dialog.showModal();
 			dialog.addEventListener('close', () => button.focus(), { once: true });
 		})

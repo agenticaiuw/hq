@@ -18,7 +18,7 @@ import { createTasks } from '$lib/server/tasks';
 import type { MeetingRow, Viewer } from '$lib/types';
 import type { RequestHandler } from './$types';
 
-const canManageLive = (v: Viewer, m: MeetingRow) => canEditMeeting(v, m) || v.id === m.host_id || v.id === m.cohost_id || v.leadOf.size > 0;
+const canManageLive = (v: Viewer, m: MeetingRow) => canEditMeeting(v, m) || v.id === m.host_id || v.id === m.cohost_id;
 const MANAGER_ONLY = new Set(['timer_start', 'timer_pause', 'timer_resume', 'timer_add', 'timer_clear', 'round_start', 'round_reveal', 'round_close', 'round_reopen', 'round_promote_decision', 'ask_create', 'decision_create', 'decision_record', 'decision_confirm', 'decision_reject', 'decision_retire', 'decision_update_scope']);
 const noStore = { headers: { 'cache-control': 'no-store' } };
 const parseIds = (v: unknown) => str(v, 20_000).split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0);
@@ -42,6 +42,8 @@ export const GET: RequestHandler = async ({ params, request, url, locals: { env,
 		if (!env.MEETING_ROOMS) return request.headers.get('upgrade')?.toLowerCase() === 'websocket' ? new Response('Video calls require MEETING_ROOMS.', { status: 503 }) : json({ count: 0, peers: [] });
 		const stub = env.MEETING_ROOMS.get(env.MEETING_ROOMS.idFromName(`meeting-${m.id}`));
 		if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+			const origin = request.headers.get('origin');
+			if (origin !== url.origin) return new Response('Cross-origin WebSocket refused.', { status: 403 });
 			const doUrl = new URL(url.toString());
 			doUrl.pathname = `/meeting-${m.id}/ws`;
 			const headers = new Headers(request.headers);
@@ -150,6 +152,7 @@ export const POST: RequestHandler = async ({ params, request, locals: { env, vie
 	}
 
 	if (ep === 'agenda') {
+		if (!canManageLive(v, m)) error(403, 'Forbidden');
 		const form = await readForm(request);
 		if (typeof form.summary === 'string') {
 			const rawSum = form.summary.slice(0, 50_000).trim();

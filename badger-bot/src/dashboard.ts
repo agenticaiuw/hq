@@ -210,7 +210,7 @@ function target(dir, name) {
   const top = dir.split("/")[1] || "";
   const clean = name.replace(/\\/$/, "");
   if (dir === "/") return { path: "/" + clean, dir: true };
-  if (top === "channels" || top === "drive") return { path: "/" + top + "/" + clean, dir: false };
+  if (top === "channels") return { path: "/channels/" + clean, dir: false };
   if (top === "skills") return { path: "/skills/" + clean, dir: dir === "/skills" };
   return { path: dir.replace(/\\/$/, "") + "/" + clean, dir: name.endsWith("/") };
 }

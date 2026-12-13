@@ -13,11 +13,17 @@ function fakeEnv() {
 		CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', assignee_id INTEGER NOT NULL, assigned_by INTEGER, team_id INTEGER, meeting_id INTEGER, group_id INTEGER, due_date TEXT NOT NULL, due_time TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open', urgent INTEGER NOT NULL DEFAULT 0, reminders TEXT NOT NULL DEFAULT 'assigned,before,due,after', repeat_days INTEGER NOT NULL DEFAULT 0, repeat_until TEXT, repeated INTEGER NOT NULL DEFAULT 0, completed_at TEXT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
 		CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, actor_id INTEGER, kind TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
 		CREATE TABLE outreach (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '', organization TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', region TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', link TEXT NOT NULL DEFAULT '', purpose TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT '', amount TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
+		CREATE TABLE meetings (id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'meeting', title TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL DEFAULT '', end_time TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', host_id INTEGER, cohost_id INTEGER, all_leads INTEGER NOT NULL DEFAULT 0, created_by INTEGER, agenda TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '');
+		CREATE TABLE meeting_teams (meeting_id INTEGER NOT NULL, team_id INTEGER NOT NULL);
+		CREATE TABLE meeting_invites (meeting_id INTEGER NOT NULL, member_id INTEGER NOT NULL);
+		CREATE TABLE attendance (meeting_id INTEGER NOT NULL, member_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'present');
 		CREATE TABLE meeting_checklist (id INTEGER PRIMARY KEY, meeting_id INTEGER NOT NULL, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0, created_by INTEGER, created_at TEXT NOT NULL DEFAULT '');
 		CREATE TABLE meeting_decisions (id INTEGER PRIMARY KEY, meeting_id INTEGER NOT NULL, question TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', kb_slug TEXT NOT NULL DEFAULT '', kb_title TEXT NOT NULL DEFAULT '', decided_by INTEGER, created_at TEXT NOT NULL DEFAULT '');
 		INSERT INTO members (id, name, email, role) VALUES (1, 'Evan Exec', 'evan@wisc.edu', 'exec'), (2, 'Sam Member', 'sam@wisc.edu', 'member');
 		INSERT INTO teams (id, name, kind) VALUES (1, 'Exec Board', 'exec'), (2, 'Hardware', 'project');
 		INSERT INTO team_members (team_id, member_id) VALUES (2, 2);
+		INSERT INTO meetings (id, team_id, kind, title, date, created_by) VALUES (12, 2, 'meeting', 'Hardware Sync', '2026-11-22', 1);
+		INSERT INTO meeting_teams (meeting_id, team_id) VALUES (12, 2);
 	`);
 	const prepare = (q: string) => {
 		let params: unknown[] = [];
@@ -172,9 +178,13 @@ test('MCP tools enforce team visibility and allow members to manage their own ta
 		assert.deepEqual(dispatched.at(-1), { path: '/meetings/12?/checkIn', fields: { status } });
 	}
 
-	// A decision can be written down as a question first, and get what was decided later.
+	// Regular members cannot mutate meeting decisions or checklists via MCP.
+	const denied = await handleMcpMessage(env, memberViewer, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'add_meeting_decision', arguments: { id: 12, question: 'Sneaky' } } }, fakeDispatch);
+	assert.equal((denied?.result as { isError?: boolean } | undefined)?.isError, true);
+
+	// Authorized editors (execs/leads/creators) can record questions, edit decisions, and manage checklist items.
 	const call = (name: string, args: Record<string, unknown>) =>
-		handleMcpMessage(env, memberViewer, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args } }, fakeDispatch);
+		handleMcpMessage(env, execViewer, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name, arguments: args } }, fakeDispatch);
 	const added = await call('add_meeting_decision', { id: 12, question: 'First question' });
 	assert.equal((added?.result as { structuredContent: { ok: boolean } }).structuredContent.ok, true);
 	const edited = await call('edit_meeting_decision', { id: 12, decision_id: 1, summary: 'First answer' });

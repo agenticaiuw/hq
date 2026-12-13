@@ -1,20 +1,27 @@
 import type { RequestEvent } from '@sveltejs/kit';
-import { all, first, memberByEmail, run } from './db.ts';
-import type { Env, Member } from '../types.ts';
+import { all, first, loadViewer, memberByEmail, run, viewerFromRows, type ViewerTeamRow } from './db.ts';
+import type { Env, Member, Viewer } from '../types.ts';
 
 type Event = Pick<RequestEvent, 'cookies' | 'url' | 'request' | 'locals'>;
 const SESSION_COOKIE = 'hub_session', SESSION_DAYS = 60, CODE_MINUTES = 10, CODES_PER_HOUR = 5, CODE_ATTEMPTS = 5, ACTION_DAYS = 30;
 const enc = new TextEncoder();
 
-function b64url(bytes: ArrayBuffer | Uint8Array) {
+export function b64url(bytes: ArrayBuffer | Uint8Array) {
 	let s = '';
 	for (const b of bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)) s += String.fromCharCode(b);
 	return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function hmac(secret: string, data: string) {
+export async function hmac(secret: string, data: string) {
 	const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
 	return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
+}
+
+export function timingSafeEqualStr(a: string, b: string): boolean {
+	if (a.length !== b.length) return false;
+	let diff = 0;
+	for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+	return diff === 0;
 }
 
 export const randomToken = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -60,6 +67,36 @@ const bearerToken = (request: Request) => /^Bearer\s+(\S+)$/i.exec(request.heade
 const sessionLookup = async (db: D1Database, token: string | undefined) =>
 	token ? first<Member>(db, 'SELECT m.* FROM sessions s JOIN members m ON m.id = s.member_id WHERE s.token_hash = ? AND s.expires_at > ? AND m.active = 1', await sha256(token), new Date().toISOString()) : null;
 
+async function sessionViewerLookup(db: D1Database, token: string | undefined): Promise<Viewer | null> {
+	if (!token) return null;
+	const hash = await sha256(token), now = new Date().toISOString();
+	try {
+		const row = await first<Member & { _teams?: string }>(
+			db,
+			`SELECT m.*, (
+				SELECT json_group_array(json_object(
+					'team_id', x.team_id,
+					'is_lead', (x.is_lead AND t.archived = 0),
+					'can_manage_page', (COALESCE(x.can_manage_page, 0) AND t.archived = 0),
+					'name', t.name,
+					'is_business', COALESCE(t.is_business, 0)
+				))
+				FROM team_members x JOIN teams t ON t.id = x.team_id WHERE x.member_id = m.id
+			) AS _teams
+			 FROM sessions s JOIN members m ON m.id = s.member_id
+			 WHERE s.token_hash = ? AND s.expires_at > ? AND m.active = 1`,
+			hash, now
+		);
+		if (!row) return null;
+		const { _teams, ...member } = row;
+		const parsed = _teams ? (JSON.parse(_teams) as ViewerTeamRow[]).filter((r) => r && r.team_id != null) : [];
+		return viewerFromRows(member as Member, parsed);
+	} catch {
+		const member = await first<Member>(db, 'SELECT m.* FROM sessions s JOIN members m ON m.id = s.member_id WHERE s.token_hash = ? AND s.expires_at > ? AND m.active = 1', hash, now);
+		return member ? loadViewer(db, member) : null;
+	}
+}
+
 export async function newSessionToken(env: Env, memberId: number) {
 	const token = randomToken(), expires = new Date(Date.now() + SESSION_DAYS * 86_400_000);
 	await run(env.DB, 'INSERT INTO sessions (token_hash, member_id, expires_at) VALUES (?, ?, ?)', await sha256(token), memberId, expires.toISOString());
@@ -73,6 +110,8 @@ export async function startSession(e: Event, memberId: number) {
 
 export const bearerMember = (e: Event) => sessionLookup(e.locals.env.DB, bearerToken(e.request));
 export const sessionMember = (e: Event) => sessionLookup(e.locals.env.DB, e.cookies.get(SESSION_COOKIE));
+export const bearerViewer = (e: Event) => sessionViewerLookup(e.locals.env.DB, bearerToken(e.request));
+export const sessionViewer = (e: Event) => sessionViewerLookup(e.locals.env.DB, e.cookies.get(SESSION_COOKIE));
 
 export async function endBearerSession(e: Event) {
 	const token = bearerToken(e.request);
@@ -94,8 +133,8 @@ export async function endSession(e: Event) {
 	if (domain) e.cookies.delete(SESSION_COOKIE, { path: '/', domain, secure: e.url.protocol === 'https:' });
 }
 
-export const safeRedirect = (path: unknown) =>
-	typeof path === 'string' && path.startsWith('/') && !path.startsWith('//') && !path.startsWith('/\\') ? path : '/';
+export const safeRedirect = (path: unknown, fallback = '/') =>
+	typeof path === 'string' && path.startsWith('/') && !path.startsWith('//') && !path.startsWith('/\\') ? path : fallback;
 
 export async function signDoneLink(env: Env, taskId: number, memberId: number) {
 	const payload = `${taskId}.${memberId}.${Math.floor(Date.now() / 1000) + ACTION_DAYS * 86_400}`;
@@ -106,10 +145,7 @@ export async function verifyDoneLink(env: Env, token: string) {
 	const [taskId, memberId, exp, sig, extra] = token.split('.');
 	if (extra !== undefined || !sig || !/^\d+$/.test(taskId) || !/^\d+$/.test(memberId) || !/^\d+$/.test(exp) || Number(exp) < Date.now() / 1000) return null;
 	const expected = await hmac(env.APP_SECRET, `done:${taskId}.${memberId}.${exp}`);
-	if (expected.length !== sig.length) return null;
-	let diff = 0;
-	for (let i = 0; i < sig.length; i++) diff |= expected.charCodeAt(i) ^ sig.charCodeAt(i);
-	return diff === 0 ? { taskId: Number(taskId), memberId: Number(memberId) } : null;
+	return timingSafeEqualStr(expected, sig) ? { taskId: Number(taskId), memberId: Number(memberId) } : null;
 }
 
 export const normalizeDiscordHandle = (s: string) => s.trim().toLowerCase().replace(/^@/, '').replace(/\s*\(.*\)$/, '').replace(/#\d{1,4}$/, '');
@@ -123,7 +159,8 @@ export async function findMemberByDiscord(db: D1Database, identity: { id?: strin
 }
 
 export async function badgerDiscordMember(env: Env, request: Request): Promise<{ isBadger: false } | { isBadger: true; member: Member | null; discordId: string; username: string }> {
-	if (!env.BADGER_TOKEN || request.headers.get('Authorization') !== `Bearer ${env.BADGER_TOKEN}`) return { isBadger: false };
+	const auth = request.headers.get('Authorization') ?? '';
+	if (!env.BADGER_TOKEN || !timingSafeEqualStr(auth, `Bearer ${env.BADGER_TOKEN}`)) return { isBadger: false };
 	const discordId = (request.headers.get('X-Badger-Discord-Id') ?? '').trim(), username = (request.headers.get('X-Badger-Discord-Username') ?? '').trim();
 	if (!discordId && !username) return { isBadger: false };
 	return { isBadger: true, member: await findMemberByDiscord(env.DB, { id: discordId, username }), discordId, username };

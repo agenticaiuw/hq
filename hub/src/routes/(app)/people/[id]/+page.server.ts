@@ -86,9 +86,11 @@ export const load: PageServerLoad = async ({ params, locals: { env, viewer: v } 
 	const boardCards = Array.isArray(boardSection?.data?.members) ? (boardSection.data.members as Record<string, unknown>[]) : [];
 	const onBoard = boardCards.some((m) => Number(m.member) === row.id || (!m.member && String(m.name ?? '') === row.name));
 	// Email and stats are for execs and the person themself.
+	const bp = boardPerson(row);
 	const person = {
-		...boardPerson(row),
+		...bp,
 		email: exec || self ? row.email : '',
+		...(exec || self ? {} : { open: 0, overdue: 0, done: 0, on_time: 0, marked: 0, attended: 0, excused: 0 }),
 		discord: row.discord,
 		github: row.github ?? '',
 		linkedin: row.linkedin ?? ''
@@ -108,14 +110,16 @@ export const load: PageServerLoad = async ({ params, locals: { env, viewer: v } 
 		open: foldDaily(tasks.filter((t) => t.status === 'open')),
 		closed: tasks.filter((t) => t.status !== 'open'),
 		meetings: meetings.map((m) => ({ id: m.id, title: labelMeeting(m), date: m.date, status: m.status })),
-		memberships: memberships.map(({ id, name, kind, is_lead, team_title, can_manage_page }) => ({
-			id,
-			name,
-			kind,
-			is_lead,
-			team_title,
-			can_manage_page
-		})),
+		memberships: memberships
+			.filter((m) => exec || m.kind !== 'exec')
+			.map(({ id, name, kind, is_lead, team_title, can_manage_page }) => ({
+				id,
+				name,
+				kind,
+				is_lead,
+				team_title,
+				can_manage_page
+			})),
 		shared: allShared.filter((t) => t.team_kind !== 'exec' || exec),
 		writtenUpdates: writtenUpdates.map((u) => ({ ...u, meeting_title: labelMeeting({ title: u.meeting_title, all_leads: u.all_leads, kind: u.kind, team_name: u.team_name }) })),
 		meetingMentions: meetingMentions.slice(0, 30),
@@ -145,6 +149,9 @@ export const actions: Actions = {
 		if (!isEmail(email)) redirect(303, `${back}?error=email`);
 		if (person.id === v.id && (role !== 'exec' || !active)) redirect(303, `${back}?error=self`);
 		if (isOwner(person) && !isOwner(v)) redirect(303, `${back}?error=owner`);
+		if (!isOwner(v) && /\bpresident\b/i.test(title) && !/\bvice\s+president\b/i.test(title) && (!/\bpresident\b/i.test(person.title) || /\bvice\s+president\b/i.test(person.title))) {
+			redirect(303, `${back}?error=owner`);
+		}
 		if (role !== person.role && !(await canManageRoles(env.DB, v))) redirect(303, `${back}?error=owner`);
 		const clash = await memberByEmail(env.DB, email);
 		if (clash && clash.id !== person.id) redirect(303, `${back}?error=exists`);

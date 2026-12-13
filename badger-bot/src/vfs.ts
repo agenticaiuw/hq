@@ -116,7 +116,7 @@ export function fileSystem(options: FileSystemOptions): FunctionTool[] {
 				return `${lines.join("\n")}${found.length > MAX_LISTED ? `\n(${found.length - MAX_LISTED} more; add a query)` : ""}`;
 			}
 			case "sessions": {
-				const rows = await brainStore(env).sessions(query);
+				const rows = await brainStore(env).sessions(query, 200, exec);
 				const lines: string[] = [];
 				for (const row of rows) {
 					if (lines.length >= MAX_SESSIONS_LISTED) break;

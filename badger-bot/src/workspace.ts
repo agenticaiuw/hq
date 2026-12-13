@@ -9,6 +9,7 @@ import { appTools } from "./apps.ts";
 import { brain } from "./brain.ts";
 import type { FileUpload } from "./discord.ts";
 import type { FunctionTool } from "./openai.ts";
+import { toBase64 } from "./secrets.ts";
 
 export const WORKSPACE = "/workspace";
 const ARCHIVE_KEY = "workspace.tar.gz";
@@ -18,7 +19,6 @@ const SLEEP_AFTER = "10m";
 const DEFAULT_TIMEOUT_S = 120;
 const MAX_TIMEOUT_S = 600;
 const MAX_OUTPUT_CHARS = 20_000;
-const MAX_READ_CHARS = 60_000;
 const MAX_SHARE_BYTES = 9 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 200 * 1024 * 1024;
 /** Left out of the saved workspace: reinstallable, and often large. */
@@ -75,12 +75,6 @@ function mimeType(name: string): string {
  */
 const PIECE_BYTES = 2_250_000;
 const PIECE_CHARS = 3_000_000;
-
-function toBase64(bytes: Uint8Array): string {
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	return btoa(binary);
-}
 
 /** Restores /workspace from R2 the first time the VM is used after waking. */
 async function ready(env: Env, sandbox: Sandbox): Promise<void> {

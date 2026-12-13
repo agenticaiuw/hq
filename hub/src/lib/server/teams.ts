@@ -11,7 +11,7 @@ import { teamGithubItems } from './integrations.ts';
 import { canRemoveFile, type ClubFile } from './files.ts';
 import { id, isEmail, isHttpUrl } from './form.ts';
 import { canEdit as canEditPage, canRead, commitLog, latestVersion, teamPage, valuesFromSections } from './knowledge.ts';
-import { clubNow, notOver } from './meetings.ts';
+import { clubNow, MEETING_HOME_SELECT, notOver } from './meetings.ts';
 import { contactsSection } from './outreach.ts';
 import { boardTasks } from './tasks.ts';
 import { siteFeed } from './website.ts';
@@ -97,11 +97,13 @@ export const boardPerson = (r: BoardRow): BoardPerson => ({
 	open: r.open, overdue: r.overdue, done: r.done, on_time: r.on_time, marked: r.marked, attended: r.attended, excused: r.excused
 });
 
-export async function addPerson(db: D1Database, name: string, email: string) {
+export async function addPerson(db: D1Database, name: string, email: string, allowExecReactivate = false) {
 	const clean = email.trim().toLowerCase();
 	if (!name.trim() || !isEmail(clean)) return null;
-	await run(db, "INSERT INTO members (name, email, role) VALUES (?, ?, 'member') ON CONFLICT(email) DO UPDATE SET active = 1 WHERE members.is_owner = 0", name.trim().slice(0, 100), clean.slice(0, 200));
-	return (await memberByEmail(db, clean))?.id ?? null;
+	const guard = allowExecReactivate ? 'members.is_owner = 0' : "members.is_owner = 0 AND members.role = 'member'";
+	await run(db, `INSERT INTO members (name, email, role) VALUES (?, ?, 'member') ON CONFLICT(email) DO UPDATE SET active = 1 WHERE ${guard}`, name.trim().slice(0, 100), clean.slice(0, 200));
+	const row = await memberByEmail(db, clean);
+	return row && (row.active || allowExecReactivate) ? row.id : null;
 }
 
 export async function addToTeam(db: D1Database, teamId: number, memberId: number, lead = false) {
@@ -277,13 +279,13 @@ export async function loadTeamPage(env: Env, v: Viewer, url: URL, teamParam: str
 	const isBusinessTeam = team.is_business !== undefined ? !!team.is_business : team.name === BUSINESS_TEAM;
 	const showClubNeeds = !selected && (team.kind === 'exec' || isBusinessTeam), canSeeBusinessTools = canRunBusiness(v);
 
-	const [tasks, everyDay, subRoster, library, upcoming, recent, contacts, signups, rawTeamFiles, rawTeamFolders, availablePeople, clubNeedsRow, clubNeedsForm, decisions, githubItems] = await Promise.all([
+	const [tasks, everyDay, subRoster, library, upcoming, recent, contacts, signups, rawTeamFiles, rawTeamFolders, availablePeople, clubNeedsRow, clubNeedsForm, decisions, githubItems, about] = await Promise.all([
 		boardTasks(db, v.id, { team: team.id, subteams: selectedIds }),
 		selectedIds.length ? Promise.resolve([]) : all<TaskRow>(db, `${TASK_SELECT} WHERE ${TASK_ON_TEAM(2)} AND ${canSee(v, TASK_VISIBLE)} AND COALESCE(t.club_needs_form, 0) = 0 AND (t.status = 'open' OR t.completed_at >= ?3) ORDER BY t.due_date, t.id LIMIT 300`, v.id, team.id, addDays(today, -30)),
 		all<{ subteam_id: number; member_id: number }>(db, 'SELECT subteam_id, member_id FROM subteam_members WHERE team_id = ?', team.id),
 		teamLibrary(db, v, team.id),
-		selected ? Promise.resolve([]) : all<MeetingRow>(db, `${MEETING_SELECT} WHERE ${meetingsOn} AND ${notOver('m', '?3', '?4')} ORDER BY m.date, m.time LIMIT 10`, v.id, team.id, today, nowTime),
-		selected ? Promise.resolve([]) : all<MeetingRow>(db, `${MEETING_SELECT} WHERE ${meetingsOn} AND NOT ${notOver('m', '?3', '?4')} ORDER BY m.date DESC, m.time DESC LIMIT 5`, v.id, team.id, today, nowTime),
+		selected ? Promise.resolve([]) : all<MeetingRow>(db, `${MEETING_HOME_SELECT} WHERE ${meetingsOn} AND ${notOver('m', '?3', '?4')} ORDER BY m.date, m.time LIMIT 10`, v.id, team.id, today, nowTime),
+		selected ? Promise.resolve([]) : all<MeetingRow>(db, `${MEETING_HOME_SELECT} WHERE ${meetingsOn} AND NOT ${notOver('m', '?3', '?4')} ORDER BY m.date DESC, m.time DESC LIMIT 5`, v.id, team.id, today, nowTime),
 		!selected && isBusinessTeam && canSeeBusinessTools ? contactsSection(db, url) : Promise.resolve(null),
 		!selected && manager && team.kind === 'project' ? teamSignups(db, team.id) : Promise.resolve([]),
 		selected ? Promise.resolve([]) : all<ClubFile>(db, `SELECT f.key, f.name, f.media_type, f.size, f.updated_at, f.team_id, t.name AS team_name, t.kind AS team_kind, f.uploaded_by, up.name AS uploader, f.removed_at, rm.name AS remover, COALESCE(f.folder, '') AS folder, COALESCE(f.taken_at, '') AS taken_at, COALESCE(f.photo_group, '') AS photo_group FROM club_files f LEFT JOIN teams t ON t.id = f.team_id LEFT JOIN members up ON up.id = f.uploaded_by LEFT JOIN members rm ON rm.id = f.removed_by WHERE f.team_id = ? AND f.removed_at = '' ORDER BY COALESCE(NULLIF(f.taken_at, ''), f.updated_at) DESC, f.name COLLATE NOCASE`, team.id).catch(() => []),
@@ -292,7 +294,8 @@ export async function loadTeamPage(env: Env, v: Viewer, url: URL, teamParam: str
 		showClubNeeds && canSeeBusinessTools ? first<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM club_needs_responses').catch(() => null) : Promise.resolve(null),
 		showClubNeeds ? loadClubNeedsForm(db) : Promise.resolve(null),
 		selected ? Promise.resolve([]) : activeDecisionsForTeam(db, v, team.id),
-		selected ? Promise.resolve([]) : teamGithubItems(db, team.id, 6)
+		selected ? Promise.resolve([]) : teamGithubItems(db, team.id, 6),
+		selected ? Promise.resolve(null) : teamAbout(env, v, team)
 	]);
 
 	const legacy = foldDaily(everyDay), q = (key: string) => url.searchParams.get(key) ?? '', requestedTab = q('tab') as TeamTab;
@@ -300,7 +303,7 @@ export async function loadTeamPage(env: Env, v: Viewer, url: URL, teamParam: str
 	const hasLibraryFilter = ['library_type', 'library_person', 'library_creator', 'library_meeting', 'library_group'].some((k) => q(k));
 	let tab: TeamTab = TEAM_TABS.includes(requestedTab) ? requestedTab : hasContactFilter && contacts ? 'contacts' : hasLibraryFilter ? 'files' : 'docs';
 	if (tab === 'contacts' && !contacts) tab = 'docs';
-	const [about, groups] = await Promise.all([selected ? null : teamAbout(env, v, team), selected ? new Map<number, { total: number; done: number }>() : groupStats(db, legacy)]);
+	const groups = selected ? new Map<number, { total: number; done: number }>() : await groupStats(db, legacy);
 	if (!selected && !team.archived && q('edit') === '1' && about?.pageEditable) redirect(303, about.page ? `/handbook/${about.page.slug}?edit` : `${root}/context`);
 
 	const teamFiles = rawTeamFiles.map((f) => ({ key: f.key, name: f.name, media_type: f.media_type, size: f.size, updated_at: f.updated_at, uploader: f.uploader, folder: f.folder ?? '', taken_at: f.taken_at ?? '', photo_group: f.photo_group ?? '', canRemove: canRemoveFile(v, f) }));

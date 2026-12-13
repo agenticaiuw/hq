@@ -6,6 +6,7 @@ import { parseGeminiCliOutput } from "./gemini-output.ts";
 import { mcpBridgeToken } from "./mcp-bridge.ts";
 import { ChatGPTError, type FunctionTool } from "./openai.ts";
 import type { Turn } from "./prompt.ts";
+import { toBase64 } from "./secrets.ts";
 
 const AGY_BIN = "/root/.local/bin/agy";
 const AGY_AUTH_KEY = "agy-auth.tar.gz";
@@ -24,12 +25,6 @@ function sandboxVm(env: Env) {
 
 function shQuote(value: string): string {
 	return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-function toBase64(bytes: Uint8Array): string {
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	return btoa(binary);
 }
 
 /** True when an Antigravity CLI login archive has been saved to R2. */
@@ -257,7 +252,8 @@ export async function askAgyCLI(options: {
 	const useMcp = Boolean(options.mcp && functions.length > 0);
 	const attachedPaths: string[] = [];
 
-	await sandbox.mkdir(runDir, { recursive: true });
+	const runHome = `${runDir}/home`;
+	await sandbox.exec(`mkdir -p ${shQuote(runHome)} && [ -d /root/.gemini ] && cp -a /root/.gemini ${shQuote(`${runHome}/.gemini`)} || true`);
 
 	try {
 		// Decode any user-attached files so agy can inspect them.
@@ -273,11 +269,12 @@ export async function askAgyCLI(options: {
 			}
 		}
 
-		// Register per-session authenticated Streamable HTTP MCP bridge on agy.
+		// Register per-session authenticated Streamable HTTP MCP bridge inside isolated per-run HOME (never mutating shared /root/.gemini).
+		const envPrefix = `HOME=${shQuote(runHome)} PATH=/root/.local/bin:$PATH`;
 		if (useMcp && options.mcp) {
 			const token = await mcpBridgeToken(options.env.DISCORD_BOT_TOKEN, sessionId);
 			options.mcp.register(sessionId, functions);
-			const addCmd = `PATH=/root/.local/bin:$PATH ${AGY_BIN} mcp add --type http --header ${shQuote(`Authorization: Bearer ${token}`)} ${shQuote(mcpName)} ${shQuote(`${options.mcp.url}/${sessionId}`)} </dev/null`;
+			const addCmd = `${envPrefix} ${AGY_BIN} mcp add --type http --header ${shQuote(`Authorization: Bearer ${token}`)} ${shQuote(mcpName)} ${shQuote(`${options.mcp.url}/${sessionId}`)} </dev/null`;
 			await sandbox.exec(addCmd, { timeout: 20_000 });
 		}
 
@@ -286,7 +283,7 @@ export async function askAgyCLI(options: {
 
 		const model = (options.model || (options.env as AgyEnv).AGY_MODEL || "gemini-4-neon-medium").trim();
 		const timeoutSec = Math.max(30, Math.floor(options.timeoutMs / 1000));
-		const cmd = `PATH=/root/.local/bin:$PATH TERM=dumb NO_COLOR=1 ${AGY_BIN} -p "$(cat ${shQuote(`${runDir}/prompt.txt`)})" --model ${shQuote(model)} --dangerously-skip-permissions --disable-slash-commands --print-timeout ${timeoutSec}s --output-format json </dev/null`;
+		const cmd = `${envPrefix} TERM=dumb NO_COLOR=1 ${AGY_BIN} -p "$(cat ${shQuote(`${runDir}/prompt.txt`)})" --model ${shQuote(model)} --dangerously-skip-permissions --disable-slash-commands --print-timeout ${timeoutSec}s --output-format json </dev/null`;
 		const result = await sandbox.exec(cmd, { cwd: runDir, timeout: options.timeoutMs });
 
 		const parsed = parseGeminiCliOutput(result.stdout, result.stderr);
@@ -306,7 +303,6 @@ export async function askAgyCLI(options: {
 	} finally {
 		if (useMcp && options.mcp) {
 			options.mcp.unregister(sessionId);
-			await sandbox.exec(`PATH=/root/.local/bin:$PATH ${AGY_BIN} mcp remove ${shQuote(mcpName)} </dev/null`).catch(() => {});
 		}
 		await sandbox.exec(`rm -rf ${shQuote(runDir)}`).catch(() => {});
 	}

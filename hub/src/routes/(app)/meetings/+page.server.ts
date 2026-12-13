@@ -5,11 +5,11 @@ import { canRunBusiness, isExec } from '$lib/perm';
 import { all, meetingById, MEETING_VISIBLE, teams, visible } from '$lib/server/db';
 import { readForm, str } from '$lib/server/form';
 import { saveStandalonePublicField, standalonePublicField } from '$lib/server/knowledge-public';
-import { liveValues } from '$lib/server/website';
-import { clubNow, notOver } from '$lib/server/meetings';
-import { invitesAndSkips, LIST_SELECT, readMeeting, repeatDates, runnerFor, setTeams, setWho } from '$lib/server/meetings';
+import { valuesFromSections } from '$lib/server/knowledge';
+import { clubNow, invitesAndSkips, LIST_SELECT, notOver, readMeeting, repeatDates, runnerFor, setTeams, setWho, UPCOMING_LIST_SELECT } from '$lib/server/meetings';
 import { announceMeeting, notifyHost } from '$lib/server/reminders';
-import { rebuildWebsiteQuietly } from '$lib/server/website';
+import { rebuildWebsiteQuietly, siteFeed } from '$lib/server/website';
+import { first } from '$lib/server/db';
 import type { Actions, PageServerLoad } from './$types';
 
 /** Upcoming shows this many days; anything later (mostly repeats) folds away. */
@@ -28,13 +28,25 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 	if (events) where.push("m.kind = 'event'");
 	if (selectedTeams.length) where.push(`m.id IN (SELECT meeting_id FROM meeting_teams WHERE team_id IN (SELECT value FROM json_each(?${params.push(JSON.stringify(selectedTeams))})))`);
 	const business = canRunBusiness(v);
-	const [upcoming, past, teamList, eventsField, live] = await Promise.all([
-		all<MeetingListRow>(env.DB, `${LIST_SELECT} WHERE ${where.join(' AND ')} AND ${upcomingNow} ORDER BY m.date, m.time LIMIT 300`, ...params),
-		all<MeetingListRow>(env.DB, `${LIST_SELECT} WHERE ${where.join(' AND ')} AND NOT ${upcomingNow} ORDER BY m.date DESC, m.time DESC LIMIT 300`, ...params),
+	const feedPromise = business ? siteFeed(env.DB) : Promise.resolve(null);
+	const [upcoming, past, upcomingCountRow, pastCountRow, teamList, feed] = await Promise.all([
+		view === 'upcoming'
+			? all<MeetingListRow>(env.DB, `${UPCOMING_LIST_SELECT} WHERE ${where.join(' AND ')} AND ${upcomingNow} ORDER BY m.date, m.time LIMIT 300`, ...params)
+			: Promise.resolve([] as MeetingListRow[]),
+		view === 'past'
+			? all<MeetingListRow>(env.DB, `${LIST_SELECT} WHERE ${where.join(' AND ')} AND NOT ${upcomingNow} ORDER BY m.date DESC, m.time DESC LIMIT 150`, ...params)
+			: Promise.resolve([] as MeetingListRow[]),
+		view === 'past'
+			? first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM meetings m JOIN teams tm ON tm.id = m.team_id WHERE ${where.join(' AND ')} AND ${upcomingNow}`, ...params)
+			: Promise.resolve(null),
+		view === 'upcoming'
+			? first<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM meetings m JOIN teams tm ON tm.id = m.team_id WHERE ${where.join(' AND ')} AND NOT ${upcomingNow}`, ...params)
+			: Promise.resolve(null),
 		teams(env.DB),
-		business ? standalonePublicField(env.DB, 'events', true) : Promise.resolve(null),
-		business ? liveValues(env.DB) : Promise.resolve({})
+		feedPromise
 	]);
+	const eventsField = feed ? await standalonePublicField(env.DB, 'events', true, feed) : null;
+	const live = feed ? valuesFromSections(feed.sections) : {};
 	const cutoff = addDays(today, SOON_DAYS);
 	return {
 		title: 'Meetings / Events',
@@ -44,7 +56,8 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 		view,
 		events,
 		selectedTeams,
-		upcomingCount: upcoming.length,
+		upcomingCount: view === 'upcoming' ? upcoming.length : (upcomingCountRow?.n ?? 0),
+		pastCount: view === 'past' ? past.length : (pastCountRow?.n ?? 0),
 		soon: upcoming.filter((m) => m.date <= cutoff),
 		later: upcoming.filter((m) => m.date > cutoff),
 		past,

@@ -71,8 +71,8 @@ function setupDb() {
 		CREATE TABLE team_members (team_id INTEGER NOT NULL, member_id INTEGER NOT NULL, is_lead INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '', PRIMARY KEY (team_id, member_id));
 		CREATE TABLE kb_pages (id INTEGER PRIMARY KEY, slug TEXT NOT NULL, title TEXT NOT NULL, audience TEXT NOT NULL DEFAULT 'members', team_id INTEGER, removed_at TEXT NOT NULL DEFAULT '');
 		INSERT INTO members (id, name, email, role, discord, github, active, is_owner) VALUES
-			(1, 'Evan', 'evan@wisc.edu', 'exec', 'evan_d', 'evan1liu', 1, 1),
-			(2, 'Nakul', 'nakul@wisc.edu', 'member', 'nakul_d', 'nakulsolai', 1, 0),
+			(1, 'Evan', 'evan@wisc.edu', 'exec', 'evan_d', 'leaddev1', 1, 1),
+			(2, 'Sam', 'sam@wisc.edu', 'member', 'sam_d', 'samdev', 1, 0),
 			(3, 'Alex', 'alex@wisc.edu', 'member', 'alex_d', 'alexdev', 1, 0),
 			(4, 'Former', 'former@wisc.edu', 'member', 'former_d', '', 0, 0);
 		INSERT INTO teams (id, name, kind) VALUES (1, 'Exec Board', 'exec'), (2, 'Hardware', 'project'), (3, 'Automation', 'project');
@@ -160,7 +160,7 @@ test('Discord role sync plan maps exec, lead, team roles, and clears inactive me
 
 	const byHandle = new Map(plan.members.map((m) => [m.discord, m.roles]));
 	assert.deepEqual(byHandle.get('evan_d'), ['Member', 'Exec', 'Hardware']);
-	assert.deepEqual(byHandle.get('nakul_d'), ['Member', 'Lead', 'Automation Team']);
+	assert.deepEqual(byHandle.get('sam_d'), ['Member', 'Lead', 'Automation Team']);
 	assert.deepEqual(byHandle.get('alex_d'), ['Member', 'Automation Team']);
 	assert.deepEqual(byHandle.get('former_d'), []);
 
@@ -225,14 +225,14 @@ test('Announcements enforce permissions, persist in D1, and mirror to Discord we
 test('Scoped comments support CRUD and author/exec delete checks', async () => {
 	const { db } = setupDb();
 	const exec = makeViewer({ id: 1, name: 'Evan', role: 'exec' });
-	const nakul = makeViewer({ id: 2, name: 'Nakul', role: 'member' });
+	const sam = makeViewer({ id: 2, name: 'Sam', role: 'member' });
 	const alex = makeViewer({ id: 3, name: 'Alex', role: 'member' });
 
-	const c1 = await addComment(db, nakul, 'kb', 10, 'Let us split this section into tabs.');
+	const c1 = await addComment(db, sam, 'kb', 10, 'Let us split this section into tabs.');
 	const c2 = await addComment(db, alex, 'kb', 10, 'Agreed, linking [Tasks](/tasks).');
 	const rows = await listComments(db, 'kb', 10);
 	assert.equal(rows.length, 2);
-	assert.equal(rows[0].member_name, 'Nakul');
+	assert.equal(rows[0].member_name, 'Sam');
 
 	await assert.rejects(() => deleteComment(db, alex, c1), /own comments/);
 	assert.equal(await deleteComment(db, exec, c1), true);
@@ -253,7 +253,7 @@ test('GitHub pull sync + HMAC webhook upsert items and match members, teams, and
 					html_url: 'https://github.com/agenticaiuw/hive/pull/42',
 					body: 'Implements /tasks/99 cleanly',
 					updated_at: '2026-12-11T18:00:00Z',
-					user: { login: 'nakulsolai' },
+					user: { login: 'samdev' },
 					labels: [{ name: 'automation' }],
 					pull_request: { merged_at: '2026-12-11T17:55:00Z' }
 				}
@@ -266,7 +266,7 @@ test('GitHub pull sync + HMAC webhook upsert items and match members, teams, and
 	assert.equal(syncRes.ok, true);
 	assert.equal(syncRes.synced, 1);
 
-	const memberPrs = await memberGithubItems(db, 2, 'nakulsolai');
+	const memberPrs = await memberGithubItems(db, 2, 'samdev');
 	assert.equal(memberPrs.length, 1);
 	assert.equal(memberPrs[0].state, 'merged');
 
@@ -280,15 +280,15 @@ test('GitHub pull sync + HMAC webhook upsert items and match members, teams, and
 
 	// Webhook HMAC-SHA256 verification
 	const payload = JSON.stringify({
-		repository: { full_name: 'agenticaiuw/website' },
+		repository: { full_name: 'agenticaiuw/hq' },
 		issue: {
 			number: 7,
 			title: 'Fix mobile spacing',
 			state: 'open',
-			html_url: 'https://github.com/agenticaiuw/website/issues/7',
+			html_url: 'https://github.com/agenticaiuw/hq/issues/7',
 			body: 'See https://hub.agenticaiuw.com/board-tasks/abc123',
 			updated_at: '2026-12-11T19:00:00Z',
-			user: { login: 'evan1liu' },
+			user: { login: 'leaddev1' },
 			labels: []
 		}
 	});
@@ -402,7 +402,7 @@ test('GitHub org mirror syncs repos, commits, READMEs, and R2 source files', asy
 		}
 		if (u.includes('/repos/agenticaiuw/hive/commits')) {
 			return Response.json([
-				{ sha: 'abc123456789', html_url: 'https://github.com/agenticaiuw/hive/commit/abc123456789', commit: { message: 'Ship agent bridge', author: { name: 'Evan', date: '2026-12-11T20:00:00Z' } }, author: { login: 'evan1liu' } }
+				{ sha: 'abc123456789', html_url: 'https://github.com/agenticaiuw/hive/commit/abc123456789', commit: { message: 'Ship agent bridge', author: { name: 'Evan', date: '2026-12-11T20:00:00Z' } }, author: { login: 'leaddev1' } }
 			]);
 		}
 		if (u.includes('/repos/agenticaiuw/hive/readme')) {

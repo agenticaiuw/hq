@@ -2,12 +2,12 @@ import { redirect } from '@sveltejs/kit';
 import { requestsWrittenUpdates } from '$lib/meetings';
 import { boardTasks } from '$lib/server/tasks';
 import { addDays } from '$lib/dates';
-import { all, first, groupStats, run, TASK_COUNT, MEETING_EXPECTED, MEETING_SELECT, MEETING_VISIBLE, TASK_SELECT, visible } from '$lib/server/db';
+import { all, first, groupStats, run, TASK_COUNT, MEETING_EXPECTED, MEETING_VISIBLE, TASK_SELECT, visible } from '$lib/server/db';
 import { activeDecisionsForHome } from '$lib/server/decisions';
 import { readForm, str } from '$lib/server/form';
 import { listAnnouncements } from '$lib/server/integrations';
 import { loadKbConfig } from '$lib/server/kb-structure';
-import { clubNow, meetingTiming, notOver, openCheckIns } from '$lib/server/meetings';
+import { clubNow, MEETING_HOME_SELECT, meetingTiming, notOver, openCheckIns } from '$lib/server/meetings';
 import { canAssign, isExec } from '$lib/perm';
 import { foldDaily } from '$lib/tasks';
 import type { MeetingRow, TaskRow } from '$lib/types';
@@ -33,7 +33,7 @@ export const load: PageServerLoad = async ({ locals: { env, viewer: v } }) => {
 		// What hasn't ended yet. A repeating meeting shows once, at its next date that isn't over.
 		all<MeetingRow>(
 			db,
-			`${MEETING_SELECT} WHERE ${visible(v, MEETING_VISIBLE)} AND ${notOver('m', '?2', '?3')}
+			`${MEETING_HOME_SELECT} WHERE ${visible(v, MEETING_VISIBLE)} AND ${notOver('m', '?2', '?3')}
 			 AND (m.series_id IS NULL OR m.date = (SELECT MIN(x.date) FROM meetings x WHERE x.series_id = m.series_id AND ${notOver('x', '?2', '?3')}))
 			 ORDER BY m.date, m.time LIMIT 5`,
 			v.id,
@@ -46,7 +46,7 @@ export const load: PageServerLoad = async ({ locals: { env, viewer: v } }) => {
 		all<TaskRow>(db, `${TASK_SELECT} WHERE t.assignee_id = ? AND t.status = 'done' ORDER BY t.completed_at DESC, t.updated_at DESC LIMIT 5`, v.id),
 		all<MeetingRow>(
 			db,
-			`${MEETING_SELECT} WHERE ${visible(v, MEETING_VISIBLE)} AND NOT (${notOver('m', '?2', '?3')})
+			`${MEETING_HOME_SELECT} WHERE ${visible(v, MEETING_VISIBLE)} AND NOT (${notOver('m', '?2', '?3')})
 			 ORDER BY m.date DESC, m.time DESC LIMIT 3`,
 			v.id,
 			today,
@@ -57,18 +57,23 @@ export const load: PageServerLoad = async ({ locals: { env, viewer: v } }) => {
 		loadKbConfig(db).catch(() => null)
 	]);
 
-	// Meetings this week the viewer is expected at and hasn't written an update for.
+	// Meetings this week the viewer is expected at and hasn't written an update for + shared task progress in parallel.
 	const updateMeetings = upcoming.filter((m) => requestsWrittenUpdates(m) && m.host_id !== v.id && m.cohost_id !== v.id);
-	const updateDue = updateMeetings.length ? await all<{ id: number }>(
-		db,
-		`SELECT m.id FROM meetings m JOIN members mb ON mb.id = ?1 WHERE m.id IN (SELECT value FROM json_each(?4)) AND m.date BETWEEN ?2 AND ?3
-		 AND ${MEETING_EXPECTED.replaceAll('?1', 'm.id')}
-		 AND NOT EXISTS (SELECT 1 FROM meeting_updates u WHERE u.meeting_id = m.id AND u.member_id = ?1)`,
-		v.id,
-		today,
-		addDays(today, 7),
-		JSON.stringify(updateMeetings.map((m) => m.id))
-	) : [];
+	const [updateDue, groups] = await Promise.all([
+		updateMeetings.length
+			? all<{ id: number }>(
+					db,
+					`SELECT m.id FROM meetings m JOIN members mb ON mb.id = ?1 WHERE m.id IN (SELECT value FROM json_each(?4)) AND m.date BETWEEN ?2 AND ?3
+					 AND ${MEETING_EXPECTED.replaceAll('?1', 'm.id')}
+					 AND NOT EXISTS (SELECT 1 FROM meeting_updates u WHERE u.meeting_id = m.id AND u.member_id = ?1)`,
+					v.id,
+					today,
+					addDays(today, 7),
+					JSON.stringify(updateMeetings.map((m) => m.id))
+				)
+			: Promise.resolve([]),
+		groupStats(db, assignedByMe)
+	]);
 
 	// Meetings happening right now (or starting within 15 minutes) get a prominent hero block on Home.
 	const liveMeetings: (MeetingRow & { startingSoon: boolean })[] = [];
@@ -93,7 +98,7 @@ export const load: PageServerLoad = async ({ locals: { env, viewer: v } }) => {
 		mine: foldDaily(mine),
 		assignedByMe,
 		boardAssignedByMe,
-		groups: await groupStats(db, assignedByMe),
+		groups,
 		liveMeetings,
 		upcoming: upcomingLater,
 		clubOverdue,

@@ -1,9 +1,7 @@
 import { json, redirect } from '@sveltejs/kit';
-import { ERRORS, FLASH } from '$lib/ui';
-import { bearerMember } from '$lib/server/auth';
+import { badgerDiscordMember, bearerViewer } from '$lib/server/auth';
 import { loadViewer } from '$lib/server/db';
-import { badgerDiscordMember } from '$lib/server/auth';
-import { handleMcpMessage, type JsonRpcRequest, type McpDispatch } from '$lib/server/mcp';
+import { createMcpDispatch, handleMcpMessage, type JsonRpcRequest } from '$lib/server/mcp';
 import type { RequestHandler } from './$types';
 
 const CORS = {
@@ -44,8 +42,8 @@ export const POST: RequestHandler = async (event) => {
 			{ status: 403, headers: CORS }
 		);
 	}
-	const member = badger.isBadger ? badger.member : await bearerMember(event);
-	if (!member) {
+	const viewer = badger.isBadger ? (badger.member ? await loadViewer(event.locals.env.DB, badger.member) : null) : await bearerViewer(event);
+	if (!viewer) {
 		return json(
 			{ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized. Pass Authorization: Bearer <token>.' } },
 			{ status: 401, headers: { ...CORS, 'WWW-Authenticate': 'Bearer realm="Agentic AI UW Hub"' } }
@@ -63,43 +61,8 @@ export const POST: RequestHandler = async (event) => {
 		if (badger.discordId) forwardHeaders['X-Badger-Discord-Id'] = badger.discordId;
 		if (badger.username) forwardHeaders['X-Badger-Discord-Username'] = badger.username;
 	}
-	const dispatch: McpDispatch = async (path, fields = {}) => {
-		if (!path.startsWith('/') || path.startsWith('//')) throw new Error('Path must start with /.');
-		const body = new FormData();
-		for (const [k, v] of Object.entries(fields)) {
-			if (v === undefined || v === null) continue;
-			if (Array.isArray(v)) {
-				for (const item of v) if (item !== undefined && item !== null) body.append(k, String(item));
-			} else if (typeof v === 'boolean') {
-				if (v) body.append(k, '1');
-			} else {
-				body.append(k, String(v));
-			}
-		}
-		const res = await event.fetch(path, {
-			method: 'POST',
-			headers: forwardHeaders,
-			body,
-			redirect: 'manual'
-		});
-		const loc = res.headers.get('Location') ?? '';
-		if (res.status >= 300 && res.status < 400 && loc) {
-			const u = new URL(loc, event.url.origin);
-			const errKey = u.searchParams.get('error');
-			if (errKey) throw new Error(ERRORS[errKey] ?? `Action failed (${errKey}).`);
-			const okKey = u.searchParams.get('ok');
-			return { ok: true, notice: (okKey && FLASH[okKey]) || 'Done.', location: u.pathname + u.search };
-		}
-		if (!res.ok) {
-			const text = (await res.text().catch(() => '')).slice(0, 300);
-			throw new Error(text || `Action failed (${res.status}).`);
-		}
-		const ct = res.headers.get('Content-Type') ?? '';
-		if (ct.includes('application/json')) return await res.json();
-		return { ok: true, status: res.status };
-	};
+	const dispatch = createMcpDispatch(event, forwardHeaders);
 
-	const viewer = await loadViewer(event.locals.env.DB, member);
 	if (Array.isArray(payload)) {
 		const responses = (await Promise.all(payload.map((m) => handleMcpMessage(event.locals.env, viewer, m as JsonRpcRequest, dispatch)))).filter(Boolean);
 		if (!responses.length) return new Response(null, { status: 202, headers: CORS });

@@ -1,4 +1,5 @@
 import PostalMime, { type Address, type Attachment } from 'postal-mime';
+import { normalizeSafeUrl, sanitizeHtmlTokens } from '../doc-html.ts';
 import { all, first, run } from './db.ts';
 import { MAX_RECIPIENTS, sendMail, type SendResult } from './mail.ts';
 import type { Env } from '../types.ts';
@@ -163,7 +164,7 @@ export async function threadList(db: D1Database, status: 'open' | 'done', query 
 			) AS preview,
 			(SELECT COUNT(*) FROM inbox_messages m WHERE m.thread_id = t.id) AS count,
 			(SELECT COUNT(*) FROM inbox_attachments a JOIN inbox_messages m ON m.id = a.message_id WHERE m.thread_id = t.id AND a.inline = 0) AS files
-		 FROM inbox_threads t WHERE ${where} ORDER BY t.last_at DESC, t.id DESC LIMIT 1000`,
+		 FROM inbox_threads t WHERE ${where} ORDER BY t.last_at DESC, t.id DESC LIMIT 150`,
 		q ? escLike(q) : status
 	);
 	return rows.map((t) => ({ ...t, preview: splitQuote(t.preview ?? '').text.replace(/\s+/g, ' ').trim().slice(0, 300) }));
@@ -220,7 +221,9 @@ export const attachmentById = (db: D1Database, id: number) =>
 export function frameHtml(html: string, files: Pick<InboxAttachment, 'id' | 'content_id'>[]) {
 	const byCid = new Map(files.filter((f) => f.content_id).map((f) => [f.content_id.toLowerCase(), f.id]));
 	const body = html.replace(/cid:([^"'\s)>]+)/gi, (whole, cid: string) => {
-		const id = byCid.get(decodeURIComponent(cid).toLowerCase());
+		let key = cid;
+		try { key = decodeURIComponent(cid); } catch { /* malformed percent-encoding stays literal */ }
+		const id = byCid.get(key.toLowerCase());
 		return id ? `/email/file/${id}` : whole;
 	});
 	const csp = "default-src 'none'; img-src 'self' https: http: data:; style-src 'unsafe-inline' https:; font-src https: data:";
@@ -283,6 +286,8 @@ export async function pickedFiles(value: unknown, budget = REPLY_FILES_LIMIT) {
 	return Promise.all(files.map(async (f) => ({ name: f.name || 'file', type: f.type || 'application/octet-stream', bytes: await f.arrayBuffer() })));
 }
 
+const SAFE_INLINE_IMAGE_RE = /^image\/(jpeg|png|gif|webp|avif)$/i;
+
 export async function pickedInlineImages(fileVal: unknown, cidVal: unknown, budget = REPLY_FILES_LIMIT): Promise<InlineImageInput[] | null> {
 	const rawFiles = asFiles(fileVal);
 	const rawCids = asList(cidVal).map((v) => String(v ?? '').trim());
@@ -290,7 +295,7 @@ export async function pickedInlineImages(fileVal: unknown, cidVal: unknown, budg
 	const out: InlineImageInput[] = [], used = new Set<string>();
 	for (let i = 0; i < rawFiles.length; i++) {
 		const f = rawFiles[i];
-		if (f.type && !f.type.startsWith('image/')) continue;
+		if (f.type && !SAFE_INLINE_IMAGE_RE.test(f.type)) continue;
 		const baseCid = (rawCids[i] || `img-${i + 1}`).replace(/[^a-zA-Z0-9._@-]/g, '').slice(0, 80) || `img-${i + 1}`;
 		let cid = baseCid;
 		for (let k = 2; used.has(cid); k++) cid = `${baseCid}-${k}`;
@@ -303,35 +308,29 @@ export async function pickedInlineImages(fileVal: unknown, cidVal: unknown, budg
 const INLINE_IMG_RE = /!\[([^\]]*)\]\(cid:([a-zA-Z0-9._@-]+)\)/g;
 const SAFE_LINK_RE = /^https?:\/\/[^\s<>"')]+$|^mailto:[^\s<>"')]+$/i;
 const ALLOWED_HTML_TAGS = new Set(['p', 'div', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'ul', 'ol', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'hr', 'a', 'img', 'span']);
+const COMPOSED_VOID_TAGS = new Set(['br', 'hr', 'img']);
 const IMG_STYLE = 'max-width:100%;height:auto;border-radius:8px;display:block;margin:10px 0';
-const attrVal = (attrs: string, name: string) => {
-	const m = attrs.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
-	return (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
-};
 
 export function sanitizeComposedHtml(rawHtml: string, allowedCids: Set<string>): string {
-	return rawHtml
-		.replace(/<!--[\s\S]*?-->/g, '')
-		.replace(/<(script|style|iframe|object|embed|form|svg|math)[^>]*>[\s\S]*?<\/\1>/gi, '')
-		.replace(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g, (full, tagName: string, attrs: string) => {
-			const tag = tagName.toLowerCase();
-			if (!ALLOWED_HTML_TAGS.has(tag)) return '';
-			if (full.startsWith('</')) return tag === 'br' || tag === 'hr' || tag === 'img' ? '' : `</${tag}>`;
+	return sanitizeHtmlTokens(rawHtml, {
+		allowed: ALLOWED_HTML_TAGS,
+		voidTags: COMPOSED_VOID_TAGS,
+		emitStart(tag, attrs) {
 			if (tag === 'br') return '<br>';
 			if (tag === 'hr') return '<hr style="border:0;border-top:1px solid #ddd;margin:14px 0">';
 			if (tag === 'a') {
-				const href = attrVal(attrs, 'href');
-				return SAFE_LINK_RE.test(href) ? `<a href="${escape(href)}" style="color:#d1121b;text-decoration:underline">` : '<span>';
+				const href = normalizeSafeUrl(attrs.get('href') ?? '', SAFE_LINK_RE);
+				return href ? `<a href="${escape(href)}" style="color:#d1121b;text-decoration:underline">` : '<span>';
 			}
 			if (tag === 'img') {
-				const src = attrVal(attrs, 'src'), cid = src.startsWith('cid:') ? src.slice(4) : '';
-				return cid && allowedCids.has(cid) ? `<img src="cid:${escape(cid)}" alt="${escape(attrVal(attrs, 'alt') || 'Image')}" style="${IMG_STYLE}" />` : '';
+				const src = (attrs.get('src') ?? '').trim(), cid = src.startsWith('cid:') ? src.slice(4) : '';
+				return cid && allowedCids.has(cid) ? `<img src="cid:${escape(cid)}" alt="${escape((attrs.get('alt') ?? '').trim() || 'Image')}" style="${IMG_STYLE}" />` : '';
 			}
 			if (tag === 'ul' || tag === 'ol') return `<${tag} style="margin:8px 0;padding-left:22px">`;
 			if (tag === 'blockquote') return '<blockquote style="margin:8px 0;padding-left:12px;border-left:3px solid #ccc;color:#555">';
 			return `<${tag}>`;
-		})
-		.trim();
+		}
+	}).trim();
 }
 
 function formatInlineHtml(raw: string): string {

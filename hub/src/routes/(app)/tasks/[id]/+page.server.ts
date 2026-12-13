@@ -25,12 +25,15 @@ async function loadTask(db: D1Database, param: string) {
 
 export const load: PageServerLoad = async ({ params, url, locals: { env, viewer: v } }) => {
 	const task = await loadTask(env.DB, params.id);
-	const [activity, copies, meeting, githubItems] = await Promise.all([
+	if (!canSeeTask(v, task)) error(404, 'Not found');
+	const [activity, rawCopies, meeting, githubItems, backlinks] = await Promise.all([
 		all<Activity>(env.DB, 'SELECT a.id, a.kind, a.body, a.created_at, a.member_id, m.name AS member_name FROM task_activity a LEFT JOIN members m ON m.id = a.member_id WHERE a.task_id = ? ORDER BY a.created_at, a.id', task.id),
 		task.group_id ? all<TaskRow>(env.DB, `${TASK_SELECT} WHERE t.group_id = ? ORDER BY a.name COLLATE NOCASE`, task.group_id) : Promise.resolve([]),
 		task.meeting_id ? loadMeeting(env, v, String(task.meeting_id)) : null,
-		taskGithubItems(env.DB, { taskId: task.id, text: `${task.title}\n${task.details}` })
+		taskGithubItems(env.DB, { taskId: task.id, text: `${task.title}\n${task.details}` }),
+		backlinksFor(env.DB, v, `/tasks/${task.id}`)
 	]);
+	const copies = rawCopies.filter((c) => canSeeTask(v, c));
 	const own = url.searchParams.get('mine') === '1' && copies.find((t) => t.assignee_id === v.id);
 	if (own) redirect(302, `/tasks/${own.id}`);
 	return {
@@ -44,7 +47,7 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer:
 		meeting: meeting && { id: meeting.id, title: meeting.title },
 		githubItems,
 		overview: copies.length > 1 && url.searchParams.get('all') === '1',
-		backlinks: await backlinksFor(env.DB, v, `/tasks/${task.id}`)
+		backlinks
 	};
 };
 

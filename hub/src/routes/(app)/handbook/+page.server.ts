@@ -25,27 +25,35 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 	const { date: today } = clubNow(env.TIMEZONE);
 	const exec = isExec(v);
 
-	const [readable, files, metadata, config, teamsSite, fieldMappings, allVisibleDecisions, decisionTeams] = await Promise.all([
+	const wantLayout = exec && url.searchParams.has('layout');
+	const [readable, files, metadata, config, teamsSite, fieldMappings, allVisibleDecisions, decisionTeams, structure, structureHead, removed] = await Promise.all([
 		pagesFor(env.DB, v),
-		visibleFiles(env.DB, v),
-		all<{ id: number; published: number; edited_at: string | null }>(
-			env.DB,
-			`SELECT p.id,
-			EXISTS(SELECT 1 FROM kb_website_fields WHERE page_id=p.id) AS published,
-			(SELECT max(edited_at) FROM kb_revisions WHERE page_id=p.id AND social_post_id IS NULL) AS edited_at
-			FROM kb_pages p WHERE p.removed_at=''`
-		),
+		tab === 'docs' ? visibleFiles(env.DB, v) : Promise.resolve([]),
+		tab === 'docs'
+			? all<{ id: number; published: number; edited_at: string | null }>(
+					env.DB,
+					`SELECT p.id,
+					EXISTS(SELECT 1 FROM kb_website_fields WHERE page_id=p.id) AS published,
+					(SELECT max(edited_at) FROM kb_revisions WHERE page_id=p.id AND social_post_id IS NULL) AS edited_at
+					FROM kb_pages p WHERE p.removed_at=''`
+				)
+			: Promise.resolve([]),
 		loadKbConfig(env.DB),
-		sectionData(env.DB, 'teams'),
-		all<{ section: string; slug: string; title: string }>(
-			env.DB,
-			`SELECT f.section, p.slug, p.title FROM kb_website_fields f JOIN kb_pages p ON p.id = f.page_id WHERE p.removed_at = ''`
-		).catch(() => []),
+		tab === 'docs' ? sectionData(env.DB, 'teams') : Promise.resolve({ data: {} as Record<string, unknown>, row: null }),
+		tab === 'docs'
+			? all<{ section: string; slug: string; title: string }>(
+					env.DB,
+					`SELECT f.section, p.slug, p.title FROM kb_website_fields f JOIN kb_pages p ON p.id = f.page_id WHERE p.removed_at = ''`
+				).catch(() => [])
+			: Promise.resolve([]),
 		listVisibleDecisions(env.DB, v, { status: 'all', limit: 200 }),
 		all<{ id: number; name: string; kind: string }>(
 			env.DB,
 			`SELECT id, name, kind FROM teams WHERE archived = 0 ${exec ? '' : "AND kind = 'project'"} ORDER BY kind = 'exec' DESC, name COLLATE NOCASE`
-		)
+		),
+		wantLayout ? buildStructureDocument(env.DB) : Promise.resolve(null),
+		wantLayout ? latestStructureCommit(env.DB) : Promise.resolve(null),
+		exec && tab === 'docs' ? all<{ id: number; title: string; removed_at: string }>(env.DB, `SELECT id, title, removed_at FROM kb_pages WHERE removed_at != '' ORDER BY removed_at DESC`) : Promise.resolve([])
 	]);
 	const decisionCounts = {
 		active: allVisibleDecisions.filter((d) => isActiveDecision(d.status)).length,
@@ -96,7 +104,6 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 		area.pages.push(p);
 	}
 	const areas = [...areasMap.values()].filter((a) => a.pages.length > 0);
-	const [structure, structureHead] = exec ? await Promise.all([buildStructureDocument(env.DB), latestStructureCommit(env.DB)]) : [null, null];
 	return {
 		title: tab === 'decisions' ? `Decisions · ${config.terminology.hubLabel}` : config.terminology.hubLabel,
 		active: 'handbook' as const,
@@ -121,7 +128,7 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 				files: files.filter((f) => f.key !== surveyArchiveKey).map(({ key, name }) => ({ key, name }))
 			}))
 			.filter((group) => group.files.length),
-		removed: exec ? await all<{ id: number; title: string; removed_at: string }>(env.DB, `SELECT id, title, removed_at FROM kb_pages WHERE removed_at != '' ORDER BY removed_at DESC`) : []
+		removed
 	};
 };
 

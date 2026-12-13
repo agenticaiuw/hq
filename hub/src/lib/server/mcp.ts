@@ -4,10 +4,12 @@ import { agendaDocument } from '../meetings.ts';
 import { boardTaskHref, DEFAULT_TASK_REMINDERS_STR, type BoardTask } from '../tasks.ts';
 import { addDays, isDate, isTime, todayIn } from '../dates.ts';
 import { computeVoteStats, normalizeScope } from '../decisions.ts';
-import { canAssign, canCompleteTask, canRunBusiness, canSeeTask, isExec } from '../perm.ts';
+import { canAssign, canCompleteTask, canEditMeeting, canRunBusiness, canSeeTask, isExec, isOwner } from '../perm.ts';
 import type { Env, MeetingRow, Member, RosterMember, Subteam, TaskRow, Team, Viewer } from '../types.ts';
+import { ERRORS, FLASH } from '../ui.ts';
 import { all, first, logTask, MEETING_EXPECTED, MEETING_SELECT, meetingTeams, nowIso, run, TASK_SELECT, TASK_VISIBLE, visible, type Param } from './db.ts';
 import { castDecisionVote, confirmDecision, createDecision, getDecisionById, listDecisionVotes, listVisibleDecisions, proposeOrApplyOverturn, retireOrVetoDecision } from './decisions.ts';
+import { loadMeeting } from './meetings.ts';
 import { recordEdit, snapshotOutreach } from './history.ts';
 import { activeMemberEmails, addressList, recipientsOk, sendNewMessage, studentAudienceEmails, threadById, threadList, threadMessages } from './inbox.ts';
 import {
@@ -369,8 +371,8 @@ const TOOLS: ToolEntry[] = [
 	def('get_meeting', 'Get details for a meeting: metadata, agenda items, checklist, decisions (open questions and what was decided), the agenda with its checklist and decisions as one text (agenda_document), attendance, summaries, updates, and action items.',
 		{ id: I('Meeting ID') }, ['id'], async (env, v, args) => {
 			const mid = reqId(args);
-			const m = await first<MeetingRow>(env.DB, `${MEETING_SELECT} WHERE m.id = ?`, mid);
-			if (!m || (m.team_kind === 'exec' && !isExec(v))) throw new Error('Meeting not found.');
+			const m = await loadMeeting(env, v, String(mid));
+			if (!m) throw new Error('Meeting not found.');
 			const [agendaItems, attendance, actions, updates, checklist, decisions] = await Promise.all([
 				all(env.DB, 'SELECT * FROM meeting_agenda_items WHERE meeting_id = ? ORDER BY sort, id', mid).catch(() => []),
 				all(env.DB, 'SELECT a.member_id, m.name, a.status, a.self_report FROM attendance a JOIN members m ON m.id = a.member_id WHERE a.meeting_id = ? ORDER BY m.name COLLATE NOCASE', mid).catch(() => []),
@@ -464,6 +466,8 @@ const TOOLS: ToolEntry[] = [
 		{ id: I('Meeting ID'), op: E(['add', 'edit', 'toggle', 'delete'], 'Operation (default: add)'), title: S('Checklist item text'), item_id: I('Checklist item ID') },
 		['id'], async (env, v, args) => {
 			const mid = reqId(args), op = s(args.op, 20) || 'add', itemId = n(args.item_id), title = s(args.title, 300);
+			const m = await loadMeeting(env, v, String(mid));
+			if (!m || !canEditMeeting(v, m)) throw new Error('Forbidden.');
 			if (op === 'toggle' && itemId) await run(env.DB, 'UPDATE meeting_checklist SET done = 1 - done WHERE id = ? AND meeting_id = ?', itemId, mid);
 			else if (op === 'edit' && itemId && title) await run(env.DB, 'UPDATE meeting_checklist SET title = ? WHERE id = ? AND meeting_id = ?', title, itemId, mid);
 			else if (op === 'delete' && itemId) await run(env.DB, 'DELETE FROM meeting_checklist WHERE id = ? AND meeting_id = ?', itemId, mid);
@@ -475,6 +479,8 @@ const TOOLS: ToolEntry[] = [
 		{ id: I('Meeting ID'), question: S('What is to be decided'), summary: S('What was decided'), kb_slug: S('Optional KB slug'), append_kb: B('Append to KB page (default: true)') },
 		['id'], async (env, v, args) => {
 			const mid = reqId(args), question = s(args.question, 2000), summary = s(args.summary, 2000);
+			const m = await loadMeeting(env, v, String(mid));
+			if (!m || !canEditMeeting(v, m)) throw new Error('Forbidden.');
 			if (!question && !summary) throw new Error('Give a question, a summary, or both.');
 			await run(
 				env.DB,
@@ -490,6 +496,8 @@ const TOOLS: ToolEntry[] = [
 		kb_slug: S('Knowledge Base page slug'), append_kb: B('Append to KB page (default: true)')
 	}, ['id', 'decision_id'], async (env, v, args) => {
 		const mid = reqId(args), decisionId = reqId(args, 'decision_id');
+		const m = await loadMeeting(env, v, String(mid));
+		if (!m || !canEditMeeting(v, m)) throw new Error('Forbidden.');
 		if (s(args.op, 20) === 'delete') {
 			await run(env.DB, 'DELETE FROM meeting_decisions WHERE id = ? AND meeting_id = ?', decisionId, mid);
 			return { ok: true };
@@ -1029,14 +1037,15 @@ const TOOLS: ToolEntry[] = [
 
 	def('list_github_items', 'List synced GitHub PRs and issues from club repositories.',
 		{ repo: S('Optional owner/repo filter'), kind: E(['pr', 'issue']), state: E(['open', 'closed', 'merged']), member_id: I('Filter by matched Hub member ID'), q: S('Search query'), limit: I('Max items (default 30)') },
-		null, async (env, _v, args) => ({
+		null, async (env, v, args) => ({
 			items: await listGithubItems(env.DB, {
 				repo: s(args.repo, 120) || undefined,
 				kind: args.kind === 'pr' || args.kind === 'issue' ? args.kind : undefined,
 				state: s(args.state, 20) || undefined,
 				memberId: n(args.member_id) ?? undefined,
 				q: s(args.q, 120) || undefined,
-				limit: n(args.limit) ?? 30
+				limit: n(args.limit) ?? 30,
+				includePrivate: isExec(v)
 			})
 		})),
 
@@ -1063,24 +1072,24 @@ const TOOLS: ToolEntry[] = [
 		null, async (env, _v, args) => triggerDiscordArchiveBackfill(env, { force: !!args.force, statusOnly: !!args.status_only }), isExec),
 
 	def('list_github_repos', 'List all mirrored repositories in the club GitHub organization.',
-		{}, null, async (env) => ({ repos: await listGithubRepos(env.DB) })),
+		{}, null, async (env, v) => ({ repos: await listGithubRepos(env.DB, { includePrivate: isExec(v) }) })),
 
 	def('list_github_commits', 'List recent synced GitHub commits across org repositories.',
 		{ repo: S('Optional owner/repo filter'), member_id: I('Optional Hub member ID filter'), limit: I('Max commits (default 30)') },
-		null, async (env, _v, args) => ({
-			commits: await listGithubCommits(env.DB, { repo: s(args.repo, 120) || undefined, memberId: n(args.member_id) ?? undefined, limit: n(args.limit) ?? 30 })
+		null, async (env, v, args) => ({
+			commits: await listGithubCommits(env.DB, { repo: s(args.repo, 120) || undefined, memberId: n(args.member_id) ?? undefined, limit: n(args.limit) ?? 30, includePrivate: isExec(v) })
 		})),
 
 	def('list_github_files', 'List mirrored files in a synced GitHub repository.',
 		{ repo: S('Repository full_name, e.g. agenticaiuw/hive'), q: S('Optional path/snippet filter'), limit: I('Max files (default 200)') },
-		['repo'], async (env, _v, args) => ({
-			files: await listGithubFiles(env.DB, reqStr(args, 'repo', 120), s(args.q, 120) || undefined, n(args.limit) ?? 200)
+		['repo'], async (env, v, args) => ({
+			files: await listGithubFiles(env.DB, reqStr(args, 'repo', 120), s(args.q, 120) || undefined, n(args.limit) ?? 200, isExec(v))
 		})),
 
 	def('read_github_file', 'Read the mirrored source text of a file in a synced GitHub repository.',
 		{ repo: S('Repository full_name, e.g. agenticaiuw/hive'), path: S('File path inside repo') },
-		['repo', 'path'], async (env, _v, args) => {
-			const res = await readGithubFile(env, reqStr(args, 'repo', 120), reqStr(args, 'path', 400));
+		['repo', 'path'], async (env, v, args) => {
+			const res = await readGithubFile(env, reqStr(args, 'repo', 120), reqStr(args, 'path', 400), isExec(v));
 			if (!res) throw new Error('File not found in mirrored repository.');
 			return res;
 		}),
@@ -1119,7 +1128,7 @@ const TOOLS: ToolEntry[] = [
 			team_webhooks: O('Map of team_id -> Discord webhook URL'),
 			github_org: S('GitHub organization name (default agenticaiuw)'),
 			github_repos: A('string', 'List of owner/repo strings')
-		}, null, async (env, _v, args) => {
+		}, null, async (env, v, args) => {
 			const cur = await loadIntegrationsConfig(env.DB);
 			const nextTeamRoles = args.team_roles && typeof args.team_roles === 'object' && !Array.isArray(args.team_roles)
 				? Object.fromEntries(Object.entries(args.team_roles as Record<string, unknown>).map(([k, val]) => [k, String(val ?? '')]))
@@ -1130,7 +1139,7 @@ const TOOLS: ToolEntry[] = [
 			const clubHook = args.discord_announcements_webhook !== undefined ? s(args.discord_announcements_webhook, 400) : cur.discord_announcements_webhook;
 			if (clubHook && !isDiscordWebhookUrl(clubHook)) throw new Error('discord_announcements_webhook must be a valid Discord webhook URL.');
 			const saved = await saveIntegrationsConfig(env.DB, {
-				badger_url: args.badger_url !== undefined ? s(args.badger_url, 300) : cur.badger_url,
+				badger_url: isOwner(v) && args.badger_url !== undefined ? s(args.badger_url, 300) : cur.badger_url,
 				discord_exec_role: args.discord_exec_role !== undefined ? s(args.discord_exec_role, 80) : cur.discord_exec_role,
 				discord_lead_role: args.discord_lead_role !== undefined ? s(args.discord_lead_role, 80) : cur.discord_lead_role,
 				discord_member_role: args.discord_member_role !== undefined ? s(args.discord_member_role, 80) : cur.discord_member_role,
@@ -1148,10 +1157,63 @@ const TOOLS: ToolEntry[] = [
 		{ path: S('Same-site route path starting with /'), fields: O('Key-value form fields to submit') }, ['path'],
 		(a) => {
 			const path = s(a.path, 500);
-			if (!path.startsWith('/') || path.startsWith('//')) throw new Error('path must start with /.');
+			if (!isSafeHubPath(path, 'https://hub.internal')) throw new Error('Invalid Hub path.');
 			return [path, strRecord(a.fields)];
 		})
 ];
+
+const BLOCKED_HUB_POST = /^\/(mcp|api\/bot|logout)(\/|$)/i;
+
+/** Strictly same-origin Hub path check: blocks protocol-relative `//`, backslashes, dot-segments, control chars, and internal auth routes. */
+export function isSafeHubPath(path: string, origin: string): boolean {
+	if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || /(^|\/)\.\.(\/|$|\?|#)/.test(path) || /[\u0000-\u001f\u007f]/.test(path)) return false;
+	try {
+		const u = new URL(path, origin);
+		return u.origin === origin && !BLOCKED_HUB_POST.test(u.pathname);
+	} catch {
+		return false;
+	}
+}
+
+export function createMcpDispatch(
+	event: { fetch: typeof fetch; url: URL },
+	headers: Record<string, string> = { Accept: 'application/json' }
+): McpDispatch {
+	return async (path, fields = {}) => {
+		if (!isSafeHubPath(path, event.url.origin)) throw new Error('Invalid Hub path.');
+		const body = new FormData();
+		for (const [k, v] of Object.entries(fields)) {
+			if (v === undefined || v === null) continue;
+			if (Array.isArray(v)) {
+				for (const item of v) if (item !== undefined && item !== null) body.append(k, String(item));
+			} else if (typeof v === 'boolean') {
+				if (v) body.append(k, '1');
+			} else {
+				body.append(k, String(v));
+			}
+		}
+		const target = new URL(path, event.url.origin);
+		const res = await event.fetch(`${target.pathname}${target.search}`, {
+			method: 'POST',
+			headers,
+			body,
+			redirect: 'manual'
+		});
+		const loc = res.headers.get('Location') ?? '';
+		if (res.status >= 300 && res.status < 400 && loc) {
+			const u = new URL(loc, event.url.origin);
+			const errKey = u.searchParams.get('error');
+			if (errKey) throw new Error(ERRORS[errKey] ?? `Action failed (${errKey}).`);
+			const okKey = u.searchParams.get('ok');
+			return { ok: true, notice: (okKey && FLASH[okKey]) || 'Done.', location: u.pathname + u.search };
+		}
+		if (!res.ok) {
+			const text = (await res.text().catch(() => '')).slice(0, 300);
+			throw new Error(text || `Action failed (${res.status}).`);
+		}
+		return (res.headers.get('Content-Type') ?? '').includes('application/json') ? await res.json() : { ok: true, status: res.status };
+	};
+}
 
 /** Tools this viewer is allowed to see and call. */
 export function availableTools(v: Viewer): McpToolDef[] {

@@ -44,17 +44,21 @@
 		return out;
 	});
 
+	let searchAbort: AbortController | null = null;
+
 	async function runSearch(q: string, semantic = false) {
+		searchAbort?.abort();
+		const ctrl = (searchAbort = new AbortController());
 		loading = true;
 		try {
-			const res = await fetch(`/hub-links?q=${encodeURIComponent(q)}&kind=all${semantic ? '&semantic=1' : ''}`, { headers: { accept: 'application/json' } });
-			if (res.ok) {
+			const res = await fetch(`/hub-links?q=${encodeURIComponent(q)}&kind=all${semantic ? '&semantic=1' : ''}`, { headers: { accept: 'application/json' }, signal: ctrl.signal });
+			if (res.ok && searchAbort === ctrl) {
 				items = ((await res.json()) as { items?: HubLinkItem[] }).items ?? [];
 				if (semantic) semanticRanFor = q;
 				activeIdx = 0;
 				resetPtr();
 			}
-		} catch {} finally { loading = false; }
+		} catch {} finally { if (searchAbort === ctrl) loading = false; }
 	}
 
 	async function runAi(promptText?: string) {
@@ -97,11 +101,10 @@
 	};
 
 	$effect(() => {
-		if (!open) return;
+		if (!open) { searchAbort?.abort(); return; }
 		activeIdx = 0;
 		resetPtr();
 		tick().then(() => inputEl?.focus());
-		if (mode === 'search' && !query.trim() && !items.length) runSearch('', false);
 	});
 
 	$effect(() => {
@@ -110,7 +113,7 @@
 		activeIdx = 0;
 		resetPtr();
 		if (fetchTimer) clearTimeout(fetchTimer);
-		fetchTimer = setTimeout(() => runSearch(q, false), 90);
+		fetchTimer = setTimeout(() => runSearch(q, false), q ? 150 : 0);
 	});
 
 	function onKeydown(e: KeyboardEvent) {

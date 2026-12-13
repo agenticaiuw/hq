@@ -74,9 +74,9 @@ const emptyContact = (organization: string) => ({
 
 test('edit_history records full outreach snapshots and restores deleted links/notes/people cleanly', async () => {
 	const { db } = fakeDb();
-	await db.prepare("INSERT INTO members (id, name, email, role) VALUES (1, 'Evan Liu', 'eliu59@wisc.edu', 'exec')").run();
+	await db.prepare("INSERT INTO members (id, name, email, role) VALUES (1, 'Alex Rivera', 'alex@example.edu', 'exec')").run();
 	const id = await addOutreach(db, { ...emptyContact('CoE Org Grant'), outcome: 'Denied', notes: 'Original notes' });
-	await db.prepare("INSERT INTO outreach_people (outreach_id, name, role, email) VALUES (?, 'Jane Doe', 'Advisor', 'jane@wisc.edu')").bind(id).run();
+	await db.prepare("INSERT INTO outreach_people (outreach_id, name, role, email) VALUES (?, 'Jane Doe', 'Advisor', 'jane@example.edu')").bind(id).run();
 	await db.prepare("INSERT INTO outreach_links (outreach_id, kind, ref_id, label) VALUES (?, 'email', '112', 'CoE Grant Application')").bind(id).run();
 
 	const before = await snapshotOutreach(db, id);
@@ -94,15 +94,15 @@ test('edit_history records full outreach snapshots and restores deleted links/no
 		summary: 'Edited CoE Org Grant',
 		before,
 		after,
-		editor: { id: 1, name: 'Evan Liu' }
+		editor: { id: 1, name: 'Alex Rivera' }
 	});
 
 	const hist = await listEntityHistory(db, 'outreach', id);
 	assert.equal(hist.length, 1);
-	assert.equal(hist[0].editor_name, 'Evan Liu');
+	assert.equal(hist[0].editor_name, 'Alex Rivera');
 
 	const snap = JSON.parse(hist[0].before_json) as OutreachSnapshot;
-	const ok = await restoreOutreachSnapshot(db, id, snap, { id: 1, name: 'Evan Liu' });
+	const ok = await restoreOutreachSnapshot(db, id, snap, { id: 1, name: 'Alex Rivera' });
 	assert.equal(ok, true);
 
 	const restored = await snapshotOutreach(db, id);

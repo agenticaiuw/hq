@@ -3,20 +3,23 @@
 
 const DAY = 86_400_000;
 
+const formats = new Map<string, Intl.DateTimeFormat>();
+const cachedFmt = (key: string, locale: string, options: Intl.DateTimeFormatOptions) => {
+	let f = formats.get(key);
+	if (!f) formats.set(key, (f = new Intl.DateTimeFormat(locale, options)));
+	return f;
+};
+
 export function todayIn(timeZone: string, now = new Date()): string {
-	return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+	return cachedFmt(`today:${timeZone}`, 'en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
 
 export function hourIn(timeZone: string, now = new Date()): number {
-	return Number(new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' }).format(now));
+	return Number(cachedFmt(`hour:${timeZone}`, 'en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' }).format(now));
 }
 
-const formats = new Map<string, Intl.DateTimeFormat>();
-const partsFormat = (timeZone: string) => {
-	let f = formats.get(timeZone);
-	if (!f) formats.set(timeZone, (f = new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })));
-	return f;
-};
+const partsFormat = (timeZone: string) =>
+	cachedFmt(`parts:${timeZone}`, 'en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 /** The UTC time (ms) of a club-time date and "HH:MM", daylight saving included. */
 export function clubTime(date: string, time: string, timeZone: string): number {
@@ -57,7 +60,7 @@ export function weekday(date: string): number {
 /** "Thu, Oct 30", with the year when it isn't this year's. */
 export function formatDate(date: string, today?: string): string {
 	const withYear = today ? date.slice(0, 4) !== today.slice(0, 4) : false;
-	return new Intl.DateTimeFormat('en-US', {
+	return cachedFmt(withYear ? 'date:y' : 'date:n', 'en-US', {
 		weekday: 'short',
 		month: 'short',
 		day: 'numeric',
@@ -88,7 +91,7 @@ export function formatTimeRange(start: string, end: string): string {
 
 /** A UTC timestamp shown in club time: "Oct 25, 2:30 PM". */
 export function formatTimestamp(iso: string, timeZone: string): string {
-	return new Intl.DateTimeFormat('en-US', {
+	return cachedFmt(`ts:${timeZone}`, 'en-US', {
 		month: 'short',
 		day: 'numeric',
 		hour: 'numeric',

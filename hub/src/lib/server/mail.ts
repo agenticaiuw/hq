@@ -31,6 +31,8 @@ export const MAX_RECIPIENTS = 50;
 export function batches(mail: Mail): Mail[] {
 	const bcc = mail.bcc ?? [];
 	const room = MAX_RECIPIENTS - Number(!!mail.to) - (mail.cc?.length ?? 0);
+	if (!bcc.length) return [mail];
+	if (room < 1) throw new RangeError(`Too many to/cc recipients (${MAX_RECIPIENTS - room}) to batch bcc`);
 	if (bcc.length <= room) return [mail];
 	const out: Mail[] = [];
 	for (let i = 0; i < bcc.length; i += room) out.push({ ...mail, bcc: bcc.slice(i, i + room) });
@@ -64,7 +66,8 @@ async function record(env: Env, mail: Mail, status: 'sent' | 'failed' | 'logged'
 	const bcc = mail.bcc?.length ? ` (bcc ${mail.bcc.length} ${mail.bcc.length === 1 ? 'person' : 'people'})` : '';
 	const visible = [...(mail.to ? [mail.to] : []), ...(mail.cc ?? [])];
 	const to = visible.length ? visible.map((r) => r.email).join(', ') + bcc : `BCC · ${mail.bcc?.length ?? 0} recipients`;
-	// Sign-in emails hold a code, so their contents are never kept.
+	// Sign-in emails hold a code; task emails hold signed /done tokens — never store active tokens in email_log.
+	const loggedHtml = mail.kind === 'login' ? '' : mail.html.replace(/(\/done\?t=)[^"'&\s<]+/g, '$1REDACTED');
 	await run(
 		env.DB,
 		'INSERT INTO email_log (to_email, subject, kind, status, error, html, bcc) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -73,7 +76,7 @@ async function record(env: Env, mail: Mail, status: 'sent' | 'failed' | 'logged'
 		mail.kind,
 		status,
 		error.slice(0, 500),
-		mail.kind === 'login' ? '' : mail.html,
+		loggedHtml,
 		(mail.bcc ?? []).map((r) => r.email).join(', ')
 	);
 	if (status === 'failed') console.error(`[mail] failed to ${mail.to?.email ?? 'BCC recipients'}: ${error}`);

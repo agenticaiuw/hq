@@ -1,7 +1,4 @@
-import { POSTING_CHANNEL_NAME, fetchGuildChannels, isPostingChannel, type DiscordMessage } from "./discord.ts";
-
-/** Badge reads every message in the one channel it posts in. */
-export const LISTENING_CHANNEL_NAME = POSTING_CHANNEL_NAME;
+import { fetchGuildChannels, isPostingChannel, type DiscordMessage } from "./discord.ts";
 
 /** A plain-text address in the dedicated channel deserves visible response handling. */
 export function addressesBadgerByName(content: string): boolean {

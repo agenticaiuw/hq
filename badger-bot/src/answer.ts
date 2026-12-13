@@ -268,7 +268,9 @@ export async function answerMention(
 		const directActions = actions.filter((a) => !vfsNames.has(a.name));
 		const tracedTools = traced([...vfsTools, ...directActions], calls);
 		const timeoutMs = vm ? VM_ANSWER_TIMEOUT_MS : ANSWER_TIMEOUT_MS;
-		text = (await hasAgyAuth(env))
+		// Security boundary: never run non-exec members inside the shared root Sandbox container (`askAgyCLI`).
+		const useAgy = access === "exec" && (await hasAgyAuth(env));
+		text = useAgy
 			? await askAgyCLI({
 					env,
 					instructions: builtPrompt,
@@ -350,7 +352,8 @@ export async function answerMention(
 				answerIds,
 				answeredAt: Date.now(),
 				turns: withoutAttachedData(turns),
-				answer: [withAttachedFiles(text, files), ...sentPrivately.map((note) => `[You sent ${asker} privately:\n${note}\n]`)].join("\n\n"),
+				// Never persist private exec DMs (`sentPrivately`) into shared public channel memory.
+				answer: withAttachedFiles(text, files),
 				messageIds: [...new Set([...heldIds, ...answerIds])],
 			})
 			.catch((error) => console.error("couldn't save channel memory", error));

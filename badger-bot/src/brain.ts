@@ -302,18 +302,27 @@ export class Brain extends DurableObject<Env> {
 			.map((row) => ({ ...row, data: JSON.parse(row.data) as AnswerTrace }));
 	}
 
-	/** Sessions newest first, optionally matching words in the question or answer (the caller filters by channel). */
-	async sessions(query = "", limit = 200): Promise<Array<{ id: number; at: number; channel_id: string; data: AnswerTrace }>> {
+	/** Sessions newest first, optionally matching words (non-execs search only non-exec question/answer, never exec tool traces). */
+	async sessions(query = "", limit = 200, includeExec = false): Promise<Array<{ id: number; at: number; channel_id: string; data: AnswerTrace }>> {
 		const words = query.toLowerCase().split(/\s+/).filter((w) => w.length > 1).slice(0, 5);
-		const where = words.map(() => "lower(data) LIKE ?").join(" AND ");
-		return this.sql
+		const where = includeExec ? words.map(() => "lower(data) LIKE ?").join(" AND ") : "";
+		const rows = this.sql
 			.exec<{ id: number; at: number; channel_id: string; data: string }>(
 				`SELECT * FROM traces ${where ? `WHERE ${where}` : ""} ORDER BY id DESC LIMIT ?`,
-				...words.map((w) => `%${w}%`),
-				limit,
+				...(includeExec ? words.map((w) => `%${w}%`) : []),
+				includeExec ? limit : Math.max(limit * 2, 400),
 			)
 			.toArray()
 			.map((row) => ({ ...row, data: JSON.parse(row.data) as AnswerTrace }));
+		if (includeExec) return rows;
+		return rows
+			.filter((row) => {
+				if (row.data.access === "exec") return false;
+				if (!words.length) return true;
+				const hay = `${row.data.asker} ${row.data.question} ${row.data.answer}`.toLowerCase();
+				return words.every((w) => hay.includes(w));
+			})
+			.slice(0, limit);
 	}
 
 	async session(id: number): Promise<{ id: number; at: number; channel_id: string; data: AnswerTrace } | null> {

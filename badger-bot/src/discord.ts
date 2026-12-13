@@ -101,16 +101,32 @@ export class ReadOnlyChannelError extends Error {
 	}
 }
 
+/** Normalize a Discord REST path before checking posting rules: strips query/hash/trailing slashes and resolves dot segments. */
+export function normalizeDiscordPath(path: string): string {
+	if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\") || /[\u0000-\u001f\u007f]/.test(path)) {
+		throw new Error("Invalid Discord API path");
+	}
+	const u = new URL(path, "https://discord.invalid");
+	if (u.origin !== "https://discord.invalid") throw new Error("Invalid Discord API path");
+	return u.pathname.replace(/\/+$/, "") || "/";
+}
+
 /** Sending or editing a message, reacting, typing, starting a thread: requests that post in a channel. */
 const POSTING_PATH = /^\/channels\/(\d+)\/(?:messages(?:\/\d+(?:\/threads|\/reactions\/[^/]+\/@me)?)?|typing|threads)$/;
 
 export function postingChannelOf(method: string, path: string): string | null {
 	if (method === "GET" || method === "DELETE") return null;
-	return POSTING_PATH.exec(path)?.[1] ?? null;
+	let normalized: string;
+	try {
+		normalized = normalizeDiscordPath(path);
+	} catch {
+		return null;
+	}
+	return POSTING_PATH.exec(normalized)?.[1] ?? null;
 }
 
 export function isPostingChannel(channel: Pick<DiscordChannel, "name" | "type">): boolean {
-	return Boolean(channel.name && POSTING_CHANNEL_NAMES.has(channel.name)) && (channel.type === 0 || channel.type === 5);
+	return Boolean(channel.name && POSTING_CHANNEL_NAMES.has(channel.name.toLowerCase())) && (channel.type === 0 || channel.type === 5);
 }
 
 const POSTABLE_FRESH_FOR_MS = 60_000;
@@ -401,9 +417,12 @@ export function unpinMessage(token: string, channelId: string, messageId: string
 	return call(token, "DELETE", `/channels/${channelId}/pins/${messageId}`, undefined, reason);
 }
 
-/** Authenticated Discord v10 REST call (still enforces #ask-badge posting rules). */
+/** Authenticated Discord v10 REST call (still enforces #ask-badge posting rules and blocks webhook bypasses). */
 export function discordApiCall(token: string, method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown, reason?: string): Promise<unknown> {
-	if (!path.startsWith("/") || path.startsWith("//")) throw new Error("Discord API path must start with /");
+	const normalized = normalizeDiscordPath(path);
+	if (/(?:^|\/)webhooks(?:\/|$)/i.test(normalized)) {
+		throw new Error("Webhook endpoints are blocked to preserve #ask-badge read-only channel guarantees.");
+	}
 	return call(token, method, path, body, reason);
 }
 

@@ -166,11 +166,10 @@ function matchGuildMember(members: DiscordMember[], handle: string): DiscordMemb
 	const id = SNOWFLAKE.exec(handle)?.[0];
 	const key = normDiscord(handle);
 	if (!key && !id) return undefined;
+	// Match only immutable Discord user ID or exact account username (never mutable global_name or server nick).
 	return (
 		(id ? members.find((m) => m.user.id === id) : undefined) ??
-		members.find((m) => normDiscord(m.user.username) === key) ??
-		members.find((m) => m.user.global_name && normDiscord(m.user.global_name) === key) ??
-		members.find((m) => m.nick && normDiscord(m.nick) === key)
+		members.find((m) => normDiscord(m.user.username) === key)
 	);
 }
 

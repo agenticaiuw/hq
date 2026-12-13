@@ -6,7 +6,7 @@ import { valuesFromSections } from './knowledge.ts';
 import { nextTeamMeetings } from './meetings.ts';
 import { hubTeams, sectionData, siteContent, withHubTeams } from './site.ts';
 
-const WORKFLOW = 'https://api.github.com/repos/agenticaiuw/website/actions/workflows/website.yml/dispatches';
+const WORKFLOW = 'https://api.github.com/repos/agenticaiuw/hq/actions/workflows/website.yml/dispatches';
 const STAT_KEYS = { discord: 'live_stat_discord', discordAt: 'live_stat_discord_at', mailing: 'live_stat_mailing', mailingAt: 'live_stat_mailing_at' } as const;
 const STAT_TTL = 6 * 60 * 60 * 1000, CLUB_TZ = 'America/Chicago';
 
@@ -91,15 +91,19 @@ export async function syncCommunityStats(env: Env, opts: { force?: boolean; now?
 
 export const syncCommunityStatsQuietly = (env: Env) => syncCommunityStats(env).catch((err) => console.error('[stats]', err instanceof Error ? err.message : err));
 
-export async function clubBranding(db: D1Database): Promise<{ name: string; university: string; social: [string, string][] }> {
-	const [club, links] = await Promise.all([sectionData(db, 'club').catch(() => null), sectionData(db, 'links').catch(() => null)]);
-	const social = (Array.isArray(links?.data.social) ? (links.data.social as Record<string, unknown>[]) : [])
-		.map((s) => [String(s?.name ?? '').trim(), String(s?.href ?? '').trim()] as [string, string]).filter(([n, h]) => !!n && /^https?:\/\//i.test(h));
+export async function clubMeta(db: D1Database): Promise<{ name: string; university: string }> {
+	const club = await sectionData(db, 'club').catch(() => null);
 	return {
 		name: (typeof club?.data.name === 'string' && club.data.name.trim()) || 'Agentic AI UW',
-		university: (typeof club?.data.university === 'string' && club.data.university.trim()) || 'University of Wisconsin–Madison',
-		social
+		university: (typeof club?.data.university === 'string' && club.data.university.trim()) || 'University of Wisconsin–Madison'
 	};
+}
+
+export async function clubBranding(db: D1Database): Promise<{ name: string; university: string; social: [string, string][] }> {
+	const [club, links] = await Promise.all([clubMeta(db), sectionData(db, 'links').catch(() => null)]);
+	const social = (Array.isArray(links?.data.social) ? (links.data.social as Record<string, unknown>[]) : [])
+		.map((s) => [String(s?.name ?? '').trim(), String(s?.href ?? '').trim()] as [string, string]).filter(([n, h]) => !!n && /^https?:\/\//i.test(h));
+	return { ...club, social };
 }
 
 const kbBody = (db: D1Database, slug: string) =>

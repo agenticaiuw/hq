@@ -8,7 +8,6 @@ import { rebuildWebsiteQuietly, syncCommunityStatsQuietly } from './lib/server/w
 import { syncGroupQuietly } from './lib/server/google-group';
 import { syncHubEmbeddingsQuietly } from './lib/server/embeddings';
 import { syncGithubOrgQuietly } from './lib/server/archive';
-import { syncGithubQuietly } from './lib/server/integrations';
 import { receiveEmail } from './lib/server/inbox';
 import type { Env } from './lib/types';
 
@@ -17,13 +16,16 @@ export { MeetingRoom } from './lib/server/meeting-room';
 export default {
 	fetch: app.fetch,
 	async scheduled(controller: ScheduledController, env: Env) {
-		await scheduled(env, new Date(controller.scheduledTime));
-		await syncGroupQuietly(env);
-		await syncCommunityStatsQuietly(env);
-		await rebuildWebsiteQuietly(env);
-		await syncHubEmbeddingsQuietly(env);
-		await syncGithubQuietly(env);
-		await syncGithubOrgQuietly(env);
+		const now = new Date(controller.scheduledTime);
+		const onTheHour = now.getUTCMinutes() < 5;
+		await Promise.allSettled([
+			scheduled(env, now),
+			syncGroupQuietly(env),
+			syncCommunityStatsQuietly(env),
+			...(onTheHour ? [rebuildWebsiteQuietly(env)] : []),
+			syncHubEmbeddingsQuietly(env),
+			syncGithubOrgQuietly(env)
+		]);
 	},
 	async email(message: ForwardableEmailMessage, env: Env) {
 		try {

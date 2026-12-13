@@ -9,10 +9,12 @@ const TIMEOUT_MS = 8_000;
 const MCP_TIMEOUT_MS = 15_000;
 
 export async function hubMeetings(env: Env, message: DiscordMessage, exec: boolean, from?: unknown, to?: unknown): Promise<string> {
-	const names = [message.author.username, message.author.global_name, message.member?.nick]
-		.filter((n): n is string => Boolean(n))
-		.map((n) => n.replace(/,/g, " "));
-	const query = new URLSearchParams({ discord: names.join(","), exec: exec ? "1" : "0" });
+	// Only send immutable Discord ID and account username — never mutable display names or server nicknames.
+	const query = new URLSearchParams({
+		discord_id: message.author.id,
+		discord: message.author.username.replace(/,/g, " "),
+		exec: exec ? "1" : "0",
+	});
 	if (typeof from === "string" && from) query.set("from", from);
 	if (typeof to === "string" && to) query.set("to", to);
 	try {

@@ -1,3 +1,4 @@
+import { isExec } from '$lib/perm';
 import { sentList, threadById, threadList } from '$lib/server/inbox';
 import { businessOnly } from '$lib/server/form';
 import type { LayoutServerLoad } from './$types';
@@ -9,7 +10,7 @@ import type { LayoutServerLoad } from './$types';
 export const load: LayoutServerLoad = async ({ url, params, route, locals: { env, viewer } }) => {
 	businessOnly(viewer);
 	const q = (url.searchParams.get('q') ?? '').trim().slice(0, 200);
-	const showAuto = url.searchParams.get('auto') === '1';
+	const showAuto = isExec(viewer) && url.searchParams.get('auto') === '1';
 	const base = { zone: env.TIMEZONE, address: env.MAIL_FROM, q, showAuto };
 	if (route.id?.startsWith('/(app)/email/sent') || url.searchParams.get('show') === 'sent')
 		return { ...base, show: 'sent' as const, threads: [], sent: await sentList(env.DB, q, showAuto) };

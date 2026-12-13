@@ -92,6 +92,7 @@ export function formatVoteSummary(summary: string): string {
 	return summary
 		.replace(/[👍✋👎]\s*/g, '')
 		.replace(/\bSupport\b/g, 'Yes')
+		.replace(/\bTweak\b/g, 'Refine')
 		.replace(/\bOppose\b/g, 'No');
 }
 

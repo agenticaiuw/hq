@@ -1,9 +1,9 @@
 import { redirect } from '@sveltejs/kit';
 import { clubTime, isDate, isTime } from '$lib/dates';
-import { readForm, str, withNotice } from '$lib/server/form';
+import { first } from '$lib/server/db';
+import { businessOnly, readForm, str, withNotice } from '$lib/server/form';
 import { activeMemberEmails, addressList, pickedFiles, pickedInlineImages, recipientsOk, REPLY_FILES_LIMIT, scheduleNewMessage, sendNewMessage, studentAudienceEmails } from '$lib/server/inbox';
 import { tooBig } from '$lib/server/meetings';
-import { businessOnly } from '$lib/server/form';
 import type { Env } from '$lib/types';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -15,17 +15,26 @@ const backUrl = (url: URL) => {
 /** Compose a new email from the club's shared address in the Inbox reading pane. */
 export const load: PageServerLoad = async ({ url, locals: { env, viewer } }) => {
 	businessOnly(viewer);
-	const [memberEmails, studentEmails] = await Promise.all([
-		activeMemberEmails(env.DB, env.MAIL_FROM).catch(() => []),
-		studentAudienceEmails(env.DB, env.MAIL_FROM).catch(() => [])
+	const exclude = (env.MAIL_FROM ?? '').trim().toLowerCase();
+	const [mRow, sRow] = await Promise.all([
+		first<{ n: number }>(env.DB, "SELECT COUNT(DISTINCT lower(trim(email))) AS n FROM members WHERE active = 1 AND trim(email) != '' AND lower(trim(email)) != ?", exclude).catch(() => ({ n: 0 })),
+		first<{ n: number }>(
+			env.DB,
+			`SELECT COUNT(*) AS n FROM (
+				SELECT lower(trim(email)) AS email FROM members WHERE active = 1 AND trim(email) != '' AND lower(trim(email)) != ?1
+				UNION
+				SELECT lower(trim(email)) AS email FROM newsletter WHERE trim(email) != '' AND lower(trim(email)) != ?1 AND NOT (lower(sources) LIKE '%forward%' AND lower(sources) NOT LIKE '%;%')
+			)`,
+			exclude
+		).catch(() => ({ n: 0 }))
 	]);
 	return {
 		title: 'New email',
 		active: 'inbox' as const,
 		dev: !!env.DEV_MODE,
 		configured: !!env.EMAIL,
-		memberCount: memberEmails.length,
-		studentCount: studentEmails.length,
+		memberCount: Number(mRow?.n ?? 0),
+		studentCount: Number(sRow?.n ?? 0),
 		initialTo: url.searchParams.get('to')?.trim().slice(0, 2000) ?? '',
 		initialSubject: url.searchParams.get('subject')?.trim().slice(0, 500) ?? ''
 	};

@@ -39,17 +39,13 @@ export default defineConfig({
 			Responder: exports.durableObject({ storage: "sqlite" }),
 			ChannelMemory: exports.durableObject({ storage: "sqlite" }),
 			TranscriptCache: exports.durableObject({ storage: "sqlite" }),
-			ClubDrive: exports.durableObject({ storage: "sqlite" }),
+			// Retired: handbook and meetings now come from the Hub directly.
+			ClubDrive: exports.durableObject({ state: "deleted" }),
 			Brain: exports.durableObject({ storage: "sqlite" }),
 			Activity: exports.durableObject({ storage: "sqlite" }),
-			// The once-a-day read-through, removed for now; this deletes it and its storage.
-			DailyReview: exports.durableObject({ state: "deleted" }),
 			Sandbox: exports.durableObject({ storage: "sqlite", container: workspace }),
-			// A short-lived test object; this deletes it and its storage.
-			TranscriptFetcher: exports.durableObject({ state: "deleted" }),
 		},
-		// Reconnects the Discord gateway if it drops for good, keeps the ChatGPT
-		// sign-in fresh and keeps the Drive syncing.
+		// Reconnects the Discord gateway if it drops for good and keeps the ChatGPT sign-in fresh.
 		triggers: [triggers.scheduled({ schedule: "*/10 * * * *" })],
 		env: {
 			DISCORD_GATEWAY: bindings.durableObject({ worker: "badger-bot", exportName: "DiscordGateway" }),
@@ -57,7 +53,6 @@ export default defineConfig({
 			RESPONDER: bindings.durableObject({ worker: "badger-bot", exportName: "Responder" }),
 			CHANNEL_MEMORY: bindings.durableObject({ worker: "badger-bot", exportName: "ChannelMemory" }),
 			TRANSCRIPT_CACHE: bindings.durableObject({ worker: "badger-bot", exportName: "TranscriptCache" }),
-			CLUB_DRIVE: bindings.durableObject({ worker: "badger-bot", exportName: "ClubDrive" }),
 			// Long-term memories, skills execs taught the bot, and scheduled posts.
 			BRAIN: bindings.durableObject({ worker: "badger-bot", exportName: "Brain" }),
 			// Message counts per member, for execs' activity view.
@@ -79,8 +74,6 @@ export default defineConfig({
 			OPENAI_REASONING_EFFORT: bindings.text("low"),
 			// "on" lets the model search the web when a question needs current information.
 			WEB_SEARCH: bindings.text("on"),
-			// The club's public Google Drive folder, which the bot reads hourly.
-			DRIVE_FOLDER_ID: bindings.text("1fEyudjomrhSLwci7ekbinUfbsjqNwHpV"),
 			// Exec access only counts in the club's own server.
 			CLUB_GUILD_ID: bindings.text("1496046349894811758"),
 			// Comma-separated role names that get exec access; "exec" matches "Exec",

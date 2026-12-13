@@ -1,7 +1,6 @@
 import { redirect, type Handle, type HandleServerError } from '@sveltejs/kit';
-import { bearerMember, sessionMember } from '$lib/server/auth';
+import { badgerDiscordMember, bearerViewer, sessionViewer } from '$lib/server/auth';
 import { loadViewer } from '$lib/server/db';
-import { badgerDiscordMember } from '$lib/server/auth';
 import { recordEdit } from '$lib/server/history';
 import { isLinkPreviewBot, renderOgHtml } from '$lib/server/files';
 import { rebuildWebsiteQuietly } from '$lib/server/website';
@@ -25,6 +24,9 @@ const CROSS_ORIGIN_OK = /^(\/api\/newsletter|\/api\/github\/webhook|\/api\/hive-
 const SKIP_GENERIC_HISTORY = /^(\/login|\/verify|\/logout|\/hub-links|\/hub-assistant|\/outreach(\/|$)|\/handbook(\/|$)|\/history(\/|$)|\/api\/newsletter|\/api\/hive-iphone\/enroll|\/mcp)/;
 /** Meeting pages that save as you type. Their saves fold into one history entry (recordEdit's mergeMinutes). */
 const SAVES_AS_YOU_TYPE = /^\/meetings\/\d+\/(agenda|attendance|update|summary|checklist|decisions)(\/|$)/;
+/** Paths whose POST mutations can actually alter the public website (avoids 15+ D1 siteFeed queries on live meeting typing/votes/tasks/email). */
+const WEBSITE_AFFECTING_POST = /^\/(handbook|site|teams|people|photos|meetings|settings)(\/|$)/;
+const SKIP_WEBSITE_REBUILD = /^\/meetings\/\d+\/(live|agenda|attendance|update|summary|checklist|decisions|votes|rounds|timer|comments)(\/|$)|\/(tasks|board-tasks|comments|files)(\/|$)/;
 const SECRET_FIELD = /pass|secret|token|cookie|auth|code|credential|signature/i;
 
 async function captureSafeMutationPayload(request: Request, pathname: string): Promise<Record<string, unknown> | undefined> {
@@ -95,14 +97,14 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	// Everything else needs a signed-in, active roster member (cookie session, personal Bearer token, or Badger Discord-linked token).
 	if (!PUBLIC.some((p) => p.test(url.pathname))) {
-		let member = null;
+		let viewer = null;
 		if (hasBearer) {
 			const badger = await badgerDiscordMember(event.locals.env, request);
-			member = badger.isBadger ? badger.member : await bearerMember(event);
+			viewer = badger.isBadger ? (badger.member ? await loadViewer(event.locals.env.DB, badger.member) : null) : await bearerViewer(event);
 		} else {
-			member = await sessionMember(event);
+			viewer = await sessionViewer(event);
 		}
-		if (!member) {
+		if (!viewer) {
 			if (hasBearer) return new Response('Unauthorized.', { status: 401 });
 			if (request.method === 'GET' && isLinkPreviewBot(request.headers.get('User-Agent'))) {
 				const preview = safePagePreview(url);
@@ -111,7 +113,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 			if (request.method !== 'GET') redirect(302, '/login');
 			redirect(302, `/login?next=${encodeURIComponent(url.pathname + url.search)}`);
 		}
-		event.locals.viewer = await loadViewer(event.locals.env.DB, member);
+		event.locals.viewer = viewer;
 		if (request.method === 'GET') {
 			const p = url.pathname;
 			if (p === '/inbox' || p.startsWith('/inbox/')) redirect(301, `/email${p.slice(6)}${url.search}`);
@@ -132,8 +134,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	const response = await resolve(event);
 	if (response.status === 101) return response;
-	// A save may have changed the website's text (a section, a team's people): rebuild it if so.
-	if (request.method === 'POST' && response.status < 400 && !CROSS_ORIGIN_OK.test(url.pathname)) event.platform?.ctx.waitUntil(rebuildWebsiteQuietly(event.locals.env));
+	// Only rebuild the static website when a POST hits a route that can change public content.
+	if (request.method === 'POST' && response.status < 400 && !CROSS_ORIGIN_OK.test(url.pathname) && WEBSITE_AFFECTING_POST.test(url.pathname) && !SKIP_WEBSITE_REBUILD.test(url.pathname)) {
+		event.platform?.ctx.waitUntil(rebuildWebsiteQuietly(event.locals.env));
+	}
 	// Universal edit history safety net across the Hub (meetings, tasks, teams, people, files, forms, settings).
 	if (isMutation && response.status < 400) {
 		const viewer = event.locals.viewer;

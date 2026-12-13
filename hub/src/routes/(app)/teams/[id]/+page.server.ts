@@ -16,8 +16,11 @@ import { rebuildWebsiteQuietly } from '$lib/server/website';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ params, url, locals: { env, viewer } }) => {
-	const data = await loadTeamPage(env, viewer, url, params.id);
-	const backlinks = await backlinksFor(env.DB, viewer, `/teams/${data.team.id}`);
+	const teamId = id(params.id);
+	const [data, backlinks] = await Promise.all([
+		loadTeamPage(env, viewer, url, params.id),
+		teamId ? backlinksFor(env.DB, viewer, `/teams/${teamId}`) : Promise.resolve([])
+	]);
 	return { ...data, backlinks };
 };
 

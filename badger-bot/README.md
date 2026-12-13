@@ -1,26 +1,26 @@
 # Badger Bot
 
-The club's Discord bot. It answers questions in the club server and in DMs, using what it knows about the club (`src/club-info.ts`) and the club's public Google Drive folder.
+Agentic AI UW's Discord AI assistant, running on Cloudflare Workers, Durable Objects, R2, and Cloudflare Sandbox.
 
-It runs as one Cloudflare Worker with Durable Objects and a sandbox container the bot uses as a Linux workspace. `cloudflare.config.ts` lists every piece with a comment saying what it is for.
+- Answers questions in `#ask-badge` / `#ask-badger`, its threads, and DMs (strictly read-only everywhere else in the server, enforced at the REST layer).
+- Reads live club Handbook pages and personal meeting schedules from the Hub over authenticated requests.
+- Syncs Hub teams/roles to Discord managed roles, archives Discord channels into the Hub, and provides execs an isolated Linux sandbox workspace.
 
-## Develop
+## Development
 
-```bash
+```sh
 npm install
 node --test tests/*.test.mjs
-BADGER_PUBLIC_URL=https://badger-bot.<account-subdomain>.workers.dev npm run typecheck
+BADGER_PUBLIC_URL=https://badger-bot.<subdomain>.workers.dev npm run typecheck
 ```
 
-The Worker's own public address is not kept in this repo. Set `BADGER_PUBLIC_URL` (https, no trailing slash) for `npm run dev`, `npm run build`, `npm run typecheck` and every deploy. They stop with a message if it is missing.
+`BADGER_PUBLIC_URL` (HTTPS, no trailing slash) is never committed; pass it for `dev`, `typecheck`, `build`, and `deploy`.
 
 ## Deploy
 
-Nothing deploys on a push.
+Nothing deploys automatically on push.
 
-1. `npm run signin` signs the bot in with a ChatGPT plan, asks for the Discord bot token and writes both to `~/.config/badger-bot/secrets.env`, outside the repo.
-2. `BADGER_PUBLIC_URL=... npx cf deploy --secrets-file ~/.config/badger-bot/secrets.env`
+1. `npm run signin` authenticates and writes secrets to `~/.config/badger-bot/secrets.env` (outside the repo).
+2. `BADGER_PUBLIC_URL=https://badger-bot.<subdomain>.workers.dev npx cf deploy --containers-rollout none`
 
-## Data
-
-Messages, memories and activity counts live in the Worker's Durable Object storage and R2, not in this repo. Never commit exports of them, tokens, or `.env` / `.dev.vars` files.
+All messages, memories, and activity live in Durable Object storage and R2, never in git.

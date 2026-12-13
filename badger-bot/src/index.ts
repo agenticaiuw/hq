@@ -41,7 +41,6 @@ export { Sandbox } from "@cloudflare/sandbox";
 export { Activity } from "./activity.ts";
 export { Brain } from "./brain.ts";
 export { ChatGPTPlan } from "./chatgpt-plan.ts";
-export { ClubDrive } from "./club-drive.ts";
 export { ChannelMemory } from "./memory.ts";
 export { Responder } from "./responder.ts";
 export { TranscriptCache } from "./transcript-cache.ts";
@@ -269,13 +268,19 @@ export default {
 			return new Response("OK");
 		}
 
-		// Authenticated Hub -> Badger full Discord history backfill trigger (read-only on Discord).
-		if (url.pathname === "/internal/sync-discord-archive" && request.method === "POST") {
+		const hasHubAuth = () => {
 			const auth = request.headers.get("authorization") ?? "";
 			const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-			if (!env.HUB_TOKEN || !token || !safeEqual(token, env.HUB_TOKEN)) {
-				return Response.json({ ok: false, reason: "Unauthorized" }, { status: 401 });
-			}
+			return Boolean(env.HUB_TOKEN && token && safeEqual(token, env.HUB_TOKEN));
+		};
+		const hasInternalAuth = async (label: string) => {
+			const presented = request.headers.get("x-badger-internal") ?? "";
+			return Boolean(presented && safeEqual(presented, await sharedSecret(env.DISCORD_BOT_TOKEN, label)));
+		};
+
+		// Authenticated Hub -> Badger full Discord history backfill trigger (read-only on Discord).
+		if (url.pathname === "/internal/sync-discord-archive" && request.method === "POST") {
+			if (!hasHubAuth()) return Response.json({ ok: false, reason: "Unauthorized" }, { status: 401 });
 			const body = (await request.json().catch(() => ({}))) as { force?: boolean; statusOnly?: boolean } | null;
 			try {
 				if (body?.statusOnly) return Response.json({ ok: true, ...(await activity(env).archiveStatus()) });
@@ -287,11 +292,7 @@ export default {
 
 		// Authenticated Hub -> Discord SSOT role sync (role API calls only; never posts messages).
 		if (url.pathname === "/internal/sync-roles" && request.method === "POST") {
-			const auth = request.headers.get("authorization") ?? "";
-			const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-			if (!env.HUB_TOKEN || !token || !safeEqual(token, env.HUB_TOKEN)) {
-				return Response.json({ ok: false, reason: "Unauthorized" }, { status: 401 });
-			}
+			if (!hasHubAuth()) return Response.json({ ok: false, reason: "Unauthorized" }, { status: 401 });
 			const body = (await request.json().catch(() => null)) as { managedRoles?: string[]; members?: { discord: string; roles: string[] }[]; dryRun?: boolean } | null;
 			if (!body || !Array.isArray(body.members) || !Array.isArray(body.managedRoles)) {
 				return Response.json({ ok: false, reason: "Invalid payload" }, { status: 400 });
@@ -305,11 +306,8 @@ export default {
 
 		// Authenticated transcript reader; cache=1 exercises the same cache as Discord.
 		if (url.pathname === "/internal/transcript" && request.method === "GET") {
-			const presented = request.headers.get("x-badger-internal") ?? "";
 			const videoId = url.searchParams.get("v") ?? "";
-			if (!safeEqual(presented, await sharedSecret(env.DISCORD_BOT_TOKEN, "internal transcript"))) {
-				return new Response("Unauthorized", { status: 401 });
-			}
+			if (!(await hasInternalAuth("internal transcript"))) return new Response("Unauthorized", { status: 401 });
 			if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return new Response("Bad video ID", { status: 400 });
 			return Response.json(await (url.searchParams.has("cache") ? transcriptCache(env, videoId).get(videoId) : fetchTranscript(videoId)));
 		}
@@ -332,10 +330,7 @@ export default {
 
 		// Authenticated Antigravity CLI Remote SSH OAuth sign-in inside the Sandbox VM (no API keys).
 		if ((url.pathname === "/internal/agy-auth/start" || url.pathname === "/internal/agy-auth/code") && request.method === "POST") {
-			const presented = request.headers.get("x-badger-internal") ?? "";
-			if (!safeEqual(presented, await sharedSecret(env.DISCORD_BOT_TOKEN, "internal agy auth"))) {
-				return new Response("Unauthorized", { status: 401 });
-			}
+			if (!(await hasInternalAuth("internal agy auth"))) return new Response("Unauthorized", { status: 401 });
 			try {
 				if (url.pathname.endsWith("/start")) {
 					return Response.json(await startAgyLogin(env));
@@ -349,10 +344,7 @@ export default {
 
 		// A fixed, authenticated model probe; never posts to Discord or runs tools.
 		if (url.pathname === "/internal/model-check" && request.method === "POST") {
-			const presented = request.headers.get("x-badger-internal") ?? "";
-			if (!safeEqual(presented, await sharedSecret(env.DISCORD_BOT_TOKEN, "internal model check"))) {
-				return new Response("Unauthorized", { status: 401 });
-			}
+			if (!(await hasInternalAuth("internal model check"))) return new Response("Unauthorized", { status: 401 });
 			if (await hasAgyAuth(env)) {
 				try {
 					const text = await askAgyCLI({
@@ -406,6 +398,7 @@ export default {
 		}
 
 		if (url.pathname === "/status" && request.method === "GET") {
+			if (!(await hasInternalAuth("internal status"))) return Response.json({ status: "ok" });
 			const { status, connectedAt, reconnectAttempts, health } = await gateway(env).status();
 			const execRoles = await execRoleNames(env).catch(() => null);
 			const quietChannels = await brain(env)

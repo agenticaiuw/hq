@@ -101,7 +101,16 @@ export async function serveApp(request: Request, env: Env, name: string, rest: s
 	url.pathname = rest || "/";
 	const forwarded = new Request(url, request);
 	forwarded.headers.set("x-forwarded-prefix", `/apps/${name}`);
-	return worker.getEntrypoint().fetch(forwarded);
+	const raw = await worker.getEntrypoint().fetch(forwarded);
+	// Isolate deployed apps from Badger's origin (blocks root Service Workers and /dashboard cookie/origin sharing).
+	const headers = new Headers(raw.headers);
+	headers.delete("service-worker-allowed");
+	headers.delete("set-cookie");
+	headers.set("x-content-type-options", "nosniff");
+	if (!headers.has("content-security-policy")) {
+		headers.set("content-security-policy", "sandbox allow-scripts allow-forms allow-downloads allow-popups");
+	}
+	return new Response(raw.body, { status: raw.status, statusText: raw.statusText, headers });
 }
 
 /** Deploy tools for an exec's VM session. */

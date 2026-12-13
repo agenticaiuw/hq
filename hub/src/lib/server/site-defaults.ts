@@ -95,7 +95,7 @@ export default {
 					'Using Hive for their own work and telling the other teams what it can’t do yet.'
 				]
 			},
-			{ k: 'business', name: 'Business Team', short: 'Business', team: 8, line: '', goals: [], code: ['https://github.com/agenticaiuw/website'] }
+			{ k: 'business', name: 'Business Team', short: 'Business', team: 8, line: '', goals: [], code: ['https://github.com/agenticaiuw/hq'] }
 		]
 	},
 	events: {

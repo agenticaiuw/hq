@@ -38,9 +38,10 @@ async function loadPastSeries(db: D1Database, m: { id: number; series_id: number
 
 export const load: PageServerLoad = async ({ params, url, locals: { env, viewer: v } }) => {
 	const m = await requireMeeting(env, v, params.id);
-	const db = env.DB, zone = env.TIMEZONE, today = todayIn(zone), editable = canEditMeeting(v, m);
-	const canManageLive = editable || v.id === m.host_id || v.id === m.cohost_id || v.leadOf.size > 0;
-	const [rosterRows, actions, people, toRemind, content, attendance, summary, series, updates, pastSeries, readableKb, callPresence, liveState, ratifiedDecisions, decisionsById, decisionTeams] = await Promise.all([
+	const db = env.DB, zone = env.TIMEZONE, today = todayIn(zone), exec = isExec(v), editable = canEditMeeting(v, m);
+	const canManageLive = editable || v.id === m.host_id || v.id === m.cohost_id;
+	const mTeamIds = meetingTeams(m).map((t) => t.id);
+	const [rosterRows, actions, people, toRemind, content, attendance, summary, series, updates, pastSeries, readableKb, callPresence, liveState, ratifiedDecisions, decisionTeams, rawBoardTasks, backlinks] = await Promise.all([
 		rosterFor(db, m),
 		all<TaskRow>(db, `${TASK_SELECT} WHERE t.meeting_id = ? ORDER BY t.status = 'open' DESC, t.due_date, a.name`, m.id),
 		editable ? activeMembers(db) : Promise.resolve([] as Member[]),
@@ -59,17 +60,21 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer:
 			: Promise.resolve({ count: 0, peers: [] }),
 		getMeetingLiveSnapshot(db, m.id, v.id, canManageLive),
 		decisionsFromMeeting(db, v, m.id),
-		meetingDecisionBlocks(db, v, m.id, `${m.agenda}\n${m.summary ?? ''}`),
-		all<{ id: number; name: string; kind: string }>(db, `SELECT id, name, kind FROM teams WHERE archived = 0 ${isExec(v) ? '' : "AND kind = 'project'"} ORDER BY kind = 'exec' DESC, name COLLATE NOCASE`)
+		all<{ id: number; name: string; kind: string }>(db, `SELECT id, name, kind FROM teams WHERE archived = 0 ${exec ? '' : "AND kind = 'project'"} ORDER BY kind = 'exec' DESC, name COLLATE NOCASE`),
+		mTeamIds.length ? boardTasks(db, v.id, { teamIds: mTeamIds, status: 'open', excludeExec: !exec }).catch(() => []) : Promise.resolve([]),
+		backlinksFor(db, v, `/meetings/${m.id}`, m.id)
 	]);
-	const kbPages = await Promise.all(readableKb.map(async (p) => ({ slug: p.slug, title: p.title, area: p.area, editable: await canEditKb(db, v, p) })));
+	const [decisionsById, kbPages] = await Promise.all([
+		meetingDecisionBlocks(db, v, m.id, `${m.agenda}\n${m.summary ?? ''}`, ratifiedDecisions),
+		Promise.all(readableKb.map(async (p) => ({ slug: p.slug, title: p.title, area: p.area, editable: await canEditKb(db, v, p) })))
+	]);
 	const remindAt = reminderTimes(m, MEETING_SOON_HOURS, zone), remindKeyNow = remindKey(m);
 	const remindAhead = [m.reminded_day_for !== remindKeyNow && remindAt.day, m.reminded_soon_for !== remindKeyNow && remindAt.soon].filter((t): t is number => typeof t === 'number' && t > Date.now());
-	const roster_ = rosterRows.map(({ id, name, email, status, self_report }) => ({ id, name, email, status, self_report }));
+	const roster_ = rosterRows.map(({ id, name, email, status, self_report }) => ({ id, name, email: exec || id === v.id ? email : '', status, self_report }));
 	const timing = meetingTiming(m, zone), view = url.searchParams.get('view') as MeetingView | null;
 	const requestsUpdates = requestsWrittenUpdates(m), myAttendance = roster_.find((r) => r.id === v.id);
-	const unassignedTasks = (await Promise.all(meetingTeams(m).map((t) => boardTasks(db, v.id, { team: t.id }).catch(() => []))))
-		.flat().filter((b) => !b.is_assigned && (b.status === 'open' || b.status === 'in_progress')).sort((a, b) => a.due_date.localeCompare(b.due_date));
+	const unassignedTasks = rawBoardTasks
+		.filter((b) => !b.is_assigned && (b.status === 'open' || b.status === 'in_progress')).sort((a, b) => a.due_date.localeCompare(b.due_date));
 
 	return {
 		title: qualifiedMeetingTitle(m.title, m.all_leads ? 'All Leads' : m.kind === 'event' ? 'Club event' : teamNames(m), !!m.all_leads), active: 'meetings' as const, m, today, zone, appUrl: env.APP_URL, editable,
@@ -83,7 +88,7 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer:
 			rows: attendance.rows, expected: attendance.expected, kind: m.kind,
 			started: attendance.history.filter((h) => meetingTiming(h, zone).started).map((h) => h.id)
 		},
-		summary, updates, requestsUpdates, backlinks: await backlinksFor(db, v, `/meetings/${m.id}`, m.id),
+		summary, updates, requestsUpdates, backlinks,
 		mayUpdate: requestsUpdates && !timing.ended && !!myAttendance && v.id !== m.host_id && v.id !== m.cohost_id,
 		seriesLeft: series.length, started: timing.started, ended: timing.ended,
 		selectedView: (view && VIEWS.includes(view) ? view : 'meeting') as MeetingView,

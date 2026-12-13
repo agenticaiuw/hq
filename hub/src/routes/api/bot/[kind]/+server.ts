@@ -1,6 +1,7 @@
 import { error, text } from '@sveltejs/kit';
 import { addDays, formatDate, formatTimeRange, isDate, todayIn } from '$lib/dates';
 import { canSeeMeeting } from '$lib/perm';
+import { findMemberByDiscord, timingSafeEqualStr } from '$lib/server/auth';
 import { MEETING_SELECT, all, loadViewer, teamNames } from '$lib/server/db';
 import { knowledgeText } from '$lib/server/knowledge';
 import { liveValues } from '$lib/server/website';
@@ -10,7 +11,8 @@ import type { RequestHandler } from './$types';
 const handle = (s: string) => s.trim().toLowerCase().replace(/^@/, '').replace(/\s*\(.*\)$/, '').replace(/#\d{1,4}$/, '');
 
 export const GET: RequestHandler = async ({ params, url, request, locals: { env } }) => {
-	if (!env.BADGER_TOKEN || request.headers.get('Authorization') !== `Bearer ${env.BADGER_TOKEN}`) error(401, 'Not signed');
+	const auth = request.headers.get('Authorization') ?? '';
+	if (!env.BADGER_TOKEN || !timingSafeEqualStr(auth, `Bearer ${env.BADGER_TOKEN}`)) error(401, 'Not signed');
 	if (params.kind === 'knowledge') {
 		const body = await knowledgeText(env.DB, url.searchParams.get('exec') === '1', liveValues);
 		return text(body || 'The Handbook is empty.', { headers: { 'Cache-Control': 'no-store' } });
@@ -20,8 +22,9 @@ export const GET: RequestHandler = async ({ params, url, request, locals: { env 
 		const from = isDate(url.searchParams.get('from')) ? url.searchParams.get('from')! : today;
 		const to = isDate(url.searchParams.get('to')) ? url.searchParams.get('to')! : addDays(from, 13);
 		if (to < from || to > addDays(from, 92)) error(400, 'Pick at most three months, with to on or after from.');
-		const names = new Set((url.searchParams.get('discord') ?? '').split(',').map(handle).filter(Boolean));
-		const member = names.size ? (await all<Member>(env.DB, `SELECT * FROM members WHERE active = 1 AND discord <> ''`)).find((m) => names.has(handle(m.discord))) : undefined;
+		const discordId = (url.searchParams.get('discord_id') ?? '').trim();
+		const username = (url.searchParams.get('discord') ?? '').split(',').map((s) => s.trim()).find(Boolean) ?? '';
+		const member = await findMemberByDiscord(env.DB, { id: discordId, username });
 		const viewer: Viewer | null = member ? await loadViewer(env.DB, member) : null;
 		const exec = viewer?.role === 'exec' || (!viewer && url.searchParams.get('exec') === '1');
 		const meetings = await all<MeetingRow>(env.DB, `${MEETING_SELECT} WHERE m.date BETWEEN ? AND ? ORDER BY m.date, m.time, m.id`, from, to);

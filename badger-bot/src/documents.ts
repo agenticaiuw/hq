@@ -4,6 +4,7 @@
 import type { DiscordAttachment, DiscordMessage, FileUpload } from "./discord.ts";
 import { officeText } from "./drive.ts";
 import type { FunctionTool } from "./openai.ts";
+import { toBase64 } from "./secrets.ts";
 
 /** Attachments read per question, newest first. */
 const MAX_DOCUMENTS = 4;
@@ -34,12 +35,6 @@ export interface LoadedDocuments {
 function size(bytes: number | undefined): string {
 	if (!bytes) return "";
 	return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function toBase64(bytes: Uint8Array): string {
-	let binary = "";
-	for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	return btoa(binary);
 }
 
 function clip(text: string): string {

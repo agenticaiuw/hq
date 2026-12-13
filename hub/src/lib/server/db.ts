@@ -31,6 +31,10 @@ export function run(db: D1Database, sql: string, ...params: Param[]) {
 	return withRetry(() => db.prepare(sql).bind(...params).run());
 }
 
+export async function batchRun(db: D1Database, stmts: D1PreparedStatement[], chunk = 40) {
+	for (let i = 0; i < stmts.length; i += chunk) await withRetry(() => db.batch(stmts.slice(i, i + chunk)));
+}
+
 export const nowIso = () => new Date().toISOString();
 
 // ---------- members and teams ----------
@@ -62,24 +66,31 @@ export function teams(db: D1Database, includeArchived = false) {
 /** Legacy fallback name for the team that runs the website, social posts and outside contacts (replaced by teams.is_business). */
 export const BUSINESS_TEAM = 'Business';
 
+export type ViewerTeamRow = { team_id: number; is_lead: number; can_manage_page?: number; name: string; is_business?: number };
+
+export function viewerFromRows(member: Member, rows: ViewerTeamRow[]): Viewer {
+	return {
+		...member,
+		teamIds: new Set(rows.map((r) => r.team_id)),
+		leadOf: new Set(rows.filter((r) => r.is_lead).map((r) => r.team_id)),
+		canManagePageTeamIds: new Set(rows.filter((r) => r.is_lead || r.can_manage_page).map((r) => r.team_id)),
+		business: rows.some((r) => (r.is_business !== undefined ? !!r.is_business : r.name === BUSINESS_TEAM))
+	};
+}
+
 export async function loadViewer(db: D1Database, member: Member): Promise<Viewer> {
-	const rows = await all<{ team_id: number; is_lead: number; name: string; is_business?: number }>(
+	const rows = await all<ViewerTeamRow>(
 		db,
-		'SELECT x.team_id, (x.is_lead AND t.archived = 0) AS is_lead, t.name, t.is_business FROM team_members x JOIN teams t ON t.id = x.team_id WHERE x.member_id = ?',
+		'SELECT x.team_id, (x.is_lead AND t.archived = 0) AS is_lead, (COALESCE(x.can_manage_page, 0) AND t.archived = 0) AS can_manage_page, t.name, t.is_business FROM team_members x JOIN teams t ON t.id = x.team_id WHERE x.member_id = ?',
 		member.id
 	).catch(() =>
-		all<{ team_id: number; is_lead: number; name: string; is_business?: number }>(
+		all<ViewerTeamRow>(
 			db,
 			'SELECT x.team_id, (x.is_lead AND t.archived = 0) AS is_lead, t.name FROM team_members x JOIN teams t ON t.id = x.team_id WHERE x.member_id = ?',
 			member.id
 		)
 	);
-	return {
-		...member,
-		teamIds: new Set(rows.map((r) => r.team_id)),
-		leadOf: new Set(rows.filter((r) => r.is_lead).map((r) => r.team_id)),
-		business: rows.some((r) => (r.is_business !== undefined ? !!r.is_business : r.name === BUSINESS_TEAM))
-	};
+	return viewerFromRows(member, rows);
 }
 
 // ---------- tasks ----------
@@ -164,8 +175,9 @@ export const MEETING_SELECT = `
 export { meetingTeams, teamNames } from '../meetings.ts';
 
 /** Same idea as TASK_VISIBLE, for meetings; club events are open to everyone. `?1` is the viewer's id. */
-export const MEETING_VISIBLE = `(CASE WHEN m.all_leads = 1 THEN ?1 IN (SELECT member_id FROM all_lead_attendees) ELSE
+export const MEETING_VISIBLE = `(CASE WHEN m.all_leads = 1 THEN m.created_by = ?1 OR ?1 IN (SELECT member_id FROM all_lead_attendees) ELSE
 	m.kind = 'event'
+	OR m.created_by = ?1
 	OR m.id IN (
 		SELECT mv.meeting_id FROM meeting_teams mv JOIN teams tv ON tv.id = mv.team_id
 		JOIN team_members xv ON xv.team_id = mv.team_id WHERE xv.member_id = ?1 AND tv.kind = 'project'

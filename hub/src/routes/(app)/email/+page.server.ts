@@ -1,4 +1,5 @@
 import { redirect } from '@sveltejs/kit';
+import { safeRedirect } from '$lib/server/auth';
 import { all } from '$lib/server/db';
 import { inviteEmail, testEmail } from '$lib/server/emails';
 import { id as parseId, list, readForm, str } from '$lib/server/form';
@@ -36,7 +37,7 @@ export const actions: Actions = {
 			await env.DB.batch(stmts);
 		}
 		if (request.headers.get('accept')?.includes('application/json')) return { ok: true, count: ids.length };
-		redirect(303, back.startsWith('/') ? back : '/email');
+		redirect(303, safeRedirect(back, '/email'));
 	},
 	digest: async ({ locals: { env, viewer } }) => {
 		execOnly(viewer);

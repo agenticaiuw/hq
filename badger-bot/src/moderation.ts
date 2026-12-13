@@ -148,6 +148,10 @@ export function pinMessagesTool(env: Env, message: DiscordMessage, asker: string
 			const channel = ref ? findChannel(view.channels, ref) : view.channels.find((c) => c.id === message.channel_id);
 			const channelId = channel?.id ?? (ref ? null : message.channel_id);
 			if (!channelId) return `There's no text channel matching "${ref}".`;
+			const permissions = channel ? channelPermissions(view.guildId, message.author.id, message.member?.roles ?? [], view.roles, channel) : 0n;
+			if ((permissions & PERMISSIONS.MANAGE_MESSAGES) === 0n) {
+				return `You don't have Manage Messages permission in <#${channelId}>.`;
+			}
 			const rawId = String(args.message_id ?? "").trim();
 			const targetId = rawId === "replied" ? message.message_reference?.message_id ?? "" : rawId;
 			if (!/^\d{17,20}$/.test(targetId)) return "Provide a valid Discord message ID (or \"replied\").";
@@ -181,9 +185,11 @@ export function discordAdminTool(env: Env, message: DiscordMessage, asker: strin
 			additionalProperties: false,
 		},
 		async run(args) {
-			if (!message.guild_id) return "Discord admin actions only run inside the club server.";
+			if (!message.guild_id || message.guild_id !== env.CLUB_GUILD_ID) return "Discord admin actions only run inside the club server.";
 			const method = String(args.method ?? "GET").toUpperCase() as "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 			const path = String(args.path ?? "").trim();
+			const guildMatch = /^\/guilds\/(\d+)/.exec(path);
+			if (guildMatch && guildMatch[1] !== env.CLUB_GUILD_ID) return "Cannot act on another Discord server.";
 			const reason = String(args.reason ?? `Requested by ${asker} (${message.author.id})`).slice(0, 200);
 			const res = await discordApiCall(token, method, path, args.body, reason);
 			return res === undefined ? `OK (${method} ${path})` : JSON.stringify(res).slice(0, 8_000);

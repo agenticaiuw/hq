@@ -374,7 +374,7 @@ test('ticket-prefixed emails without In-Reply-To headers thread together by tick
 	const { env } = fakeEnv();
 	const t1 = await receiveEmail(env, eml(['From: jira@cai-wisc.atlassian.net', 'To: team@agenticaiuw.com', 'Subject: CAIIT-1812 Re: Hardware Request', 'Message-ID: <j1@jira>', '', 'Opened']));
 	const t2 = await receiveEmail(env, eml(['From: jira@cai-wisc.atlassian.net', 'To: team@agenticaiuw.com', 'Subject: CAIIT-1812 Re: Hardware Request', 'Message-ID: <j2@jira>', '', 'Update']));
-	const t3 = await receiveEmail(env, eml(['From: eliu59@wisc.edu', 'To: team@agenticaiuw.com', 'Subject: FW: CAIIT-1812 Re: Hardware Request', 'Message-ID: <j3@wisc>', '', 'Forwarded']));
+	const t3 = await receiveEmail(env, eml(['From: exec@wisc.edu', 'To: team@agenticaiuw.com', 'Subject: FW: CAIIT-1812 Re: Hardware Request', 'Message-ID: <j3@wisc>', '', 'Forwarded']));
 	const other = await receiveEmail(env, eml(['From: jira@cai-wisc.atlassian.net', 'To: team@agenticaiuw.com', 'Subject: CAIIT-9999 Different Ticket', 'Message-ID: <j4@jira>', '', 'Other']));
 	assert.equal(t2, t1);
 	assert.equal(t3, t1);
@@ -387,22 +387,22 @@ test('nested email groups: official members ⊂ students (no ForwardFest-only) a
 	sql.exec('CREATE TABLE newsletter (id INTEGER PRIMARY KEY, email TEXT NOT NULL, sources TEXT NOT NULL DEFAULT "");');
 	sql.exec(`
 		INSERT INTO members (id, name, email, active) VALUES
-			(1, 'Evan', 'eliu59@wisc.edu', 1),
+			(1, 'Alex', 'exec@wisc.edu', 1),
 			(2, 'Club', 'team@agenticaiuw.com', 1),
 			(3, 'Inactive', 'old@wisc.edu', 0),
 			(4, 'New Member', 'newmember@wisc.edu', 1);
 		INSERT INTO newsletter (id, email, sources) VALUES
-			(1, 'eliu59@wisc.edu', 'New member form 2026-05-05'),
+			(1, 'exec@wisc.edu', 'New member form 2026-05-05'),
 			(2, 'student@wisc.edu', 'Fall kickoff RSVP'),
 			(3, 'ffonly@corp.com', 'ForwardFest talk 2026-08-20'),
 			(4, 'ffandstudent@wisc.edu', 'ForwardFest talk 2026-08-20; Fall kickoff RSVP');
 	`);
 
 	const official = await activeMemberEmails(env.DB, env.MAIL_FROM);
-	assert.deepEqual(official, ['eliu59@wisc.edu', 'newmember@wisc.edu']);
+	assert.deepEqual(official, ['exec@wisc.edu', 'newmember@wisc.edu']);
 
 	const students = await studentAudienceEmails(env.DB, env.MAIL_FROM);
-	assert.deepEqual(students, ['eliu59@wisc.edu', 'ffandstudent@wisc.edu', 'newmember@wisc.edu', 'student@wisc.edu']);
+	assert.deepEqual(students, ['exec@wisc.edu', 'ffandstudent@wisc.edu', 'newmember@wisc.edu', 'student@wisc.edu']);
 	for (const e of official) assert.ok(students.includes(e), 'every official member must be inside students');
 	assert.ok(!students.includes('ffonly@corp.com'), 'ForwardFest-only signups must be excluded from students');
 

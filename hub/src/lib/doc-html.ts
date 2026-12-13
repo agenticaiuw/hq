@@ -89,41 +89,180 @@ export function preserveEmbeddedBlocks(prevHtml: string, incomingHtml: string, k
 
 export const isRichHtml = (src: string) => /^\s*<(?:p|div|ul|ol|li|h[1-6]|blockquote|hr|pre)\b/i.test(src);
 
-const readAttr = (attrs: string, name: string) => {
-	const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + '`' + `]+))`, 'i').exec(attrs);
-	return m ? (m[1] ?? m[2] ?? m[3] ?? '') : null;
+const decodeBasicEntities = (s: string) =>
+	s
+		.replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => {
+			const cp = parseInt(h, 16);
+			return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+		})
+		.replace(/&#(\d+);?/g, (_, d: string) => {
+			const cp = parseInt(d, 10);
+			return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+		})
+		.replace(/&quot;/gi, '"')
+		.replace(/&#39;|&apos;/gi, "'")
+		.replace(/&lt;/gi, '<')
+		.replace(/&gt;/gi, '>')
+		.replace(/&amp;/gi, '&');
+
+export const normalizeSafeUrl = (raw: string, pattern: RegExp = SAFE_HREF): string | null => {
+	const decoded = decodeBasicEntities(raw).replace(/[\u0000-\u001f\u007f]+/g, '').trim();
+	const schemeCheck = decoded.replace(/[\s\u0000-\u001f\u007f]+/g, '');
+	return pattern.test(schemeCheck) && pattern.test(decoded) ? decoded : null;
 };
 
-export function sanitizeDocHtml(html: string): string {
+const DROP_CONTENT_TAGS = new Set(['script', 'style', 'iframe', 'object', 'embed', 'form', 'svg', 'math', 'noscript', 'template', 'title', 'textarea', 'xmp']);
+
+/**
+ * State-machine HTML5-safe sanitizer: every `<` in output is produced strictly by `emitStart`
+ * or allowlisted closing tags; odd quotes in unquoted HTML5 attributes, nested tags, comments,
+ * and dangling unclosed tags can never smuggle raw markup or event handlers.
+ */
+export function sanitizeHtmlTokens(
+	html: string,
+	opts: {
+		allowed: Set<string>;
+		voidTags: Set<string>;
+		emitStart: (tag: string, attrs: Map<string, string>) => string;
+	}
+): string {
 	if (!html) return '';
-	const stripped = html
-		.replace(/<!--[\s\S]*?-->/g, '')
-		.replace(/<(script|style|iframe|object|embed|form|svg|math)\b[\s\S]*?<\/\1\s*>/gi, '')
-		.replace(/<(script|style|iframe|object|embed|form|svg|math)\b[^>]*\/?>/gi, '');
-	return stripped.replace(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g, (full, rawTag: string, rawAttrs: string) => {
-		const tag = rawTag.toLowerCase();
-		if (!ALLOWED.has(tag)) return '';
-		if (full.startsWith('</')) return VOID.has(tag) ? '' : `</${tag}>`;
-		const attrs: string[] = [];
-		if (tag === 'a') {
-			const href = (readAttr(rawAttrs, 'href') ?? '').trim().replace(/&amp;/g, '&');
-			if (SAFE_HREF.test(href)) attrs.push(`href="${esc(href)}"`, 'target="_blank"', 'rel="noopener noreferrer"');
-		} else if (tag === 'img') {
-			const src = (readAttr(rawAttrs, 'src') ?? '').trim().replace(/&amp;/g, '&');
-			if (!SAFE_HREF.test(src)) return '';
-			const alt = (readAttr(rawAttrs, 'alt') ?? '').trim().replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-			attrs.push(`src="${esc(src)}"`, ...(alt ? [`alt="${esc(alt)}"`] : []), 'loading="lazy"');
-		} else if (tag === 'ul' && readAttr(rawAttrs, 'data-type') === 'taskList') attrs.push('data-type="taskList"');
-		else if (tag === 'li' && readAttr(rawAttrs, 'data-type') === 'taskItem') attrs.push('data-type="taskItem"', `data-checked="${readAttr(rawAttrs, 'data-checked') === 'true' ? 'true' : 'false'}"`);
-		else if (tag === 'input') {
-			if ((readAttr(rawAttrs, 'type') ?? '').toLowerCase() !== 'checkbox') return '';
-			attrs.push('type="checkbox"');
-			if (/(?:^|\s)checked(?:\s*=|\s|$)/i.test(rawAttrs)) attrs.push('checked="checked"');
-		} else if (tag === 'div') {
-			const k = (readAttr(rawAttrs, 'data-hub-block') ?? '').trim(), id = (readAttr(rawAttrs, 'data-id') ?? '').trim();
-			if ((k === 'ask' || k === 'decision') && /^\d+$/.test(id)) attrs.push(`data-hub-block="${k}"`, `data-id="${id}"`);
+	const len = html.length;
+	let out = '';
+	let i = 0;
+	let skipTag = '';
+	let skipDepth = 0;
+
+	while (i < len) {
+		const lt = html.indexOf('<', i);
+		if (lt === -1) {
+			if (!skipTag) out += html.slice(i);
+			break;
 		}
-		return attrs.length ? `<${tag} ${attrs.join(' ')}>` : `<${tag}>`;
+		if (lt > i && !skipTag) out += html.slice(i, lt);
+		i = lt;
+
+		// HTML comment: <!-- ... -->
+		if (html.startsWith('<!--', i)) {
+			const end = html.indexOf('-->', i + 4);
+			i = end === -1 ? len : end + 3;
+			continue;
+		}
+		// Declarations / processing instructions: <! ... > or <? ... >
+		const nextCh = html[i + 1] ?? '';
+		if (nextCh === '!' || nextCh === '?') {
+			const gt = html.indexOf('>', i + 2);
+			i = gt === -1 ? len : gt + 1;
+			continue;
+		}
+		// Closing tag: </name...> (HTML5 closes end tags at first `>`)
+		if (nextCh === '/') {
+			let p = i + 2;
+			const nameStart = p;
+			while (p < len && /[a-zA-Z0-9-]/.test(html[p])) p++;
+			const tag = html.slice(nameStart, p).toLowerCase();
+			const gt = html.indexOf('>', p);
+			i = gt === -1 ? len : gt + 1;
+			if (!tag) continue;
+			if (skipTag) {
+				if (tag === skipTag && --skipDepth <= 0) { skipTag = ''; skipDepth = 0; }
+				continue;
+			}
+			if (opts.allowed.has(tag) && !opts.voidTags.has(tag)) out += `</${tag}>`;
+			continue;
+		}
+		// Not a tag start (e.g. `< 5` or `<<`) — escape stray `<` so no browser can parse it as markup.
+		if (!/[a-zA-Z]/.test(nextCh)) {
+			if (!skipTag) out += '&lt;';
+			i++;
+			continue;
+		}
+		// Opening tag: parse tag name + HTML5 attributes (handles quoted and unquoted values with odd quotes!)
+		let p = i + 1;
+		const nameStart = p;
+		while (p < len && /[a-zA-Z0-9-]/.test(html[p])) p++;
+		const tag = html.slice(nameStart, p).toLowerCase();
+		const attrs = new Map<string, string>();
+		let selfClosing = false;
+		let closed = false;
+
+		while (p < len) {
+			while (p < len && /[\s]/.test(html[p])) p++;
+			if (p >= len) break;
+			if (html[p] === '>') { closed = true; p++; break; }
+			if (html[p] === '/') {
+				p++;
+				if (html[p] === '>') { selfClosing = true; closed = true; p++; break; }
+				continue;
+			}
+			const aStart = p;
+			while (p < len && !/[\s=/>]/.test(html[p])) p++;
+			const aName = html.slice(aStart, p).toLowerCase();
+			while (p < len && /[\s]/.test(html[p])) p++;
+			let aVal = '';
+			if (html[p] === '=') {
+				p++;
+				while (p < len && /[\s]/.test(html[p])) p++;
+				const q = html[p];
+				if (q === '"' || q === "'") {
+					p++;
+					const vStart = p;
+					const qEnd = html.indexOf(q, p);
+					if (qEnd === -1) { aVal = html.slice(vStart); p = len; break; }
+					aVal = html.slice(vStart, qEnd);
+					p = qEnd + 1;
+				} else {
+					// HTML5 unquoted attribute value terminates at whitespace or `>`, even if it contains `"` or `'`.
+					const vStart = p;
+					while (p < len && !/[\s>]/.test(html[p])) p++;
+					aVal = html.slice(vStart, p);
+				}
+			}
+			if (aName && !attrs.has(aName)) attrs.set(aName, aVal);
+		}
+		i = p;
+		if (!closed) break;
+		if (skipTag) {
+			if (tag === skipTag && !selfClosing) skipDepth++;
+			continue;
+		}
+		if (DROP_CONTENT_TAGS.has(tag)) {
+			if (!selfClosing) { skipTag = tag; skipDepth = 1; }
+			continue;
+		}
+		if (opts.allowed.has(tag)) out += opts.emitStart(tag, attrs);
+	}
+	return out;
+}
+
+export function sanitizeDocHtml(html: string): string {
+	return sanitizeHtmlTokens(html, {
+		allowed: ALLOWED,
+		voidTags: VOID,
+		emitStart(tag, rawAttrs) {
+			const attrs: string[] = [];
+			if (tag === 'a') {
+				const href = normalizeSafeUrl(rawAttrs.get('href') ?? '');
+				if (href) attrs.push(`href="${esc(href)}"`, 'target="_blank"', 'rel="noopener noreferrer"');
+			} else if (tag === 'img') {
+				const src = normalizeSafeUrl(rawAttrs.get('src') ?? '');
+				if (!src) return '';
+				const alt = decodeBasicEntities(rawAttrs.get('alt') ?? '').trim();
+				attrs.push(`src="${esc(src)}"`, ...(alt ? [`alt="${esc(alt)}"`] : []), 'loading="lazy"');
+			} else if (tag === 'ul' && rawAttrs.get('data-type') === 'taskList') {
+				attrs.push('data-type="taskList"');
+			} else if (tag === 'li' && rawAttrs.get('data-type') === 'taskItem') {
+				attrs.push('data-type="taskItem"', `data-checked="${rawAttrs.get('data-checked') === 'true' ? 'true' : 'false'}"`);
+			} else if (tag === 'input') {
+				if ((rawAttrs.get('type') ?? '').toLowerCase() !== 'checkbox') return '';
+				attrs.push('type="checkbox"');
+				if (rawAttrs.has('checked')) attrs.push('checked="checked"');
+			} else if (tag === 'div') {
+				const k = (rawAttrs.get('data-hub-block') ?? '').trim(), id = (rawAttrs.get('data-id') ?? '').trim();
+				if ((k === 'ask' || k === 'decision') && /^\d+$/.test(id)) attrs.push(`data-hub-block="${k}"`, `data-id="${id}"`);
+			}
+			return attrs.length ? `<${tag} ${attrs.join(' ')}>` : `<${tag}>`;
+		}
 	});
 }
 

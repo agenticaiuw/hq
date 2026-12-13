@@ -9,7 +9,7 @@ afterEach(() => { globalThis.fetch = originalFetch; });
 const env = { HUB_TOKEN: 'secret-token' };
 const message = { author: { id: '1', username: 'ary5__', global_name: 'Ary, S' }, member: { nick: 'Ary' } };
 
-test('asks the hub for the asker\'s meetings, signed, with their Discord names', async () => {
+test('asks the hub for the asker\'s meetings, signed, using immutable Discord ID and username only', async () => {
 	let seen;
 	globalThis.fetch = async (url, init) => {
 		seen = { url: new URL(url), auth: init.headers.Authorization };
@@ -19,7 +19,8 @@ test('asks the hub for the asker\'s meetings, signed, with their Discord names',
 	assert.match(text, /Automation Team Weekly Meeting/);
 	assert.equal(seen.url.origin + seen.url.pathname, 'https://hub.agenticaiuw.com/api/bot/meetings');
 	assert.equal(seen.auth, 'Bearer secret-token');
-	assert.equal(seen.url.searchParams.get('discord'), 'ary5__,Ary  S,Ary');
+	assert.equal(seen.url.searchParams.get('discord_id'), '1');
+	assert.equal(seen.url.searchParams.get('discord'), 'ary5__');
 	assert.equal(seen.url.searchParams.get('exec'), '0');
 	assert.equal(seen.url.searchParams.get('from'), '2026-11-22');
 	assert.equal(seen.url.searchParams.get('to'), '2026-11-22');

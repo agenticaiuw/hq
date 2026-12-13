@@ -94,7 +94,7 @@
 <div class="me-bar">
 	<nav class="seg" aria-label="Timeframe">
 		<a href={tabHref('upcoming')} aria-current={data.view === 'upcoming' ? 'page' : undefined}>Upcoming{#if data.upcomingCount}{' '}({data.upcomingCount}){/if}</a>
-		<a href={tabHref('past')} aria-current={data.view === 'past' ? 'page' : undefined}>Past{#if data.past.length}{' '}({data.past.length}){/if}</a>
+		<a href={tabHref('past')} aria-current={data.view === 'past' ? 'page' : undefined}>Past{#if data.pastCount}{' '}({data.pastCount}){/if}</a>
 	</nav>
 	<form method="get" action="/meetings" class="me-filters" onchange={filter} onsubmit={(e) => e.preventDefault()}>
 		{#if data.view === 'past'}<input type="hidden" name="view" value="past" />{/if}

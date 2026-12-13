@@ -10,7 +10,7 @@ test('existing all-lead dates include active execs and follow Lead labels, inclu
 	db.exec(`CREATE TABLE members(id INTEGER PRIMARY KEY, active INTEGER, role TEXT);
 		CREATE TABLE teams(id INTEGER PRIMARY KEY, archived INTEGER, kind TEXT);
 		CREATE TABLE team_members(member_id INTEGER, team_id INTEGER, is_lead INTEGER);
-		CREATE TABLE meetings(id INTEGER PRIMARY KEY, kind TEXT, title TEXT);
+		CREATE TABLE meetings(id INTEGER PRIMARY KEY, kind TEXT, title TEXT, created_by INTEGER);
 		CREATE TABLE meeting_invites(meeting_id INTEGER, member_id INTEGER);
 		CREATE TABLE meeting_skips(meeting_id INTEGER, member_id INTEGER);
 		CREATE TABLE meeting_teams(meeting_id INTEGER, team_id INTEGER);
@@ -18,7 +18,7 @@ test('existing all-lead dates include active execs and follow Lead labels, inclu
 		INSERT INTO members VALUES (1,1,'member'),(2,1,'exec'),(3,1,'member'),(4,0,'member'),(5,1,'member');
 		INSERT INTO teams VALUES (1,0,'exec'),(2,0,'project'),(3,1,'project');
 		INSERT INTO team_members VALUES (1,2,1),(2,1,0),(2,2,1),(3,2,0),(4,2,1),(5,3,1);
-		INSERT INTO meetings VALUES (10,'event','All-Lead Meeting'),(11,'meeting','Exec Weekly Meeting');
+		INSERT INTO meetings VALUES (10,'event','All-Lead Meeting',2),(11,'meeting','Exec Weekly Meeting',2);
 		INSERT INTO meeting_teams VALUES (10,1),(11,1);
 		INSERT INTO meeting_invites VALUES (10,3);`);
 	db.exec(readFileSync(new URL('../migrations/0040_all_lead_meetings.sql', import.meta.url), 'utf8'));

@@ -1,4 +1,5 @@
 import { all, first } from './db.ts';
+import { b64url, hmac, timingSafeEqualStr } from './auth.ts';
 import { esc } from '../ui.ts';
 import type { Env, Viewer } from '../types.ts';
 
@@ -110,7 +111,7 @@ export async function addFiles(env: Pick<Env, 'DB' | 'FILES'>, uploader: number 
 	if (used + total > FILES_BUDGET) return false;
 	const keys = files.map(() => crypto.randomUUID());
 	const takenList = files.map((f) => f.takenAt || (/^image\/jpe?g$/i.test(f.type) ? extractExifTakenAt(f.bytes) : ''));
-	for (let i = 0; i < files.length; i++) await env.FILES.put(keys[i], files[i].bytes, { httpMetadata: { contentType: files[i].type } });
+	await Promise.all(files.map((f, i) => env.FILES.put(keys[i], f.bytes, { httpMetadata: { contentType: f.type } })));
 	const cleanFolder = folder.trim().slice(0, 80), cleanGroup = photoGroup.trim().slice(0, 100);
 	const hasMeta = !!(cleanFolder || cleanGroup || takenList.some(Boolean));
 	try {
@@ -139,21 +140,13 @@ export async function fileResponse(env: Pick<Env, 'FILES'>, file: Pick<ClubFile,
 	});
 }
 
-function b64url(bytes: ArrayBuffer | Uint8Array) {
-	let s = '';
-	for (const b of bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)) s += String.fromCharCode(b);
-	return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
 function unb64url(str: string): Uint8Array | null {
 	try {
 		const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + (str.length % 4 ? '='.repeat(4 - (str.length % 4)) : ''));
 		return Uint8Array.from(bin, (c) => c.charCodeAt(0));
 	} catch { return null; }
 }
-async function signShare(secret: string, data: string) {
-	const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-	return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(`share:${data}`)));
-}
+const signShare = (secret: string, data: string) => hmac(secret, `share:${data}`);
 
 export async function createShareToken(secret: string, payload: SharePayload) {
 	const body = b64url(enc.encode(JSON.stringify(payload)));
@@ -164,12 +157,7 @@ export async function verifyShareToken(secret: string, token: string): Promise<S
 	const dot = token.indexOf('.');
 	if (dot <= 0 || dot !== token.lastIndexOf('.')) return null;
 	const body = token.slice(0, dot), sig = token.slice(dot + 1);
-	if (!body || !sig) return null;
-	const expected = await signShare(secret, body);
-	if (sig.length !== expected.length) return null;
-	let diff = 0;
-	for (let i = 0; i < sig.length; i++) diff |= sig.charCodeAt(i) ^ expected.charCodeAt(i);
-	if (diff !== 0) return null;
+	if (!body || !sig || !timingSafeEqualStr(sig, await signShare(secret, body))) return null;
 	const bytes = unb64url(body);
 	if (!bytes) return null;
 	try { const p = JSON.parse(new TextDecoder().decode(bytes)) as SharePayload; return p && typeof p.kind === 'string' ? p : null; } catch { return null; }

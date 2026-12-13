@@ -80,16 +80,6 @@ export function initMotion(): () => void {
 				});
 			});
 
-			/* Hero headline: word-level rise. Short copy only — never paragraphs. */
-			gsap.utils.toArray<HTMLElement>('[data-rise] .word-inner').forEach((w, i) => {
-				gsap.from(w, {
-					yPercent: 108,
-					duration: 0.9,
-					ease: 'expo.out',
-					delay: 0.12 + i * 0.045
-				});
-			});
-
 			/* ---- Home slides ---- */
 
 			/* Hero: the headline's words come up out of a blur one after another,
@@ -148,28 +138,6 @@ export function initMotion(): () => void {
 						duration: 1.2,
 						ease: 'elastic.out(1, 0.55)',
 						scrollTrigger: { trigger: el, start: 'top 88%', toggleActions: 'play none none none' }
-					}
-				);
-			});
-
-			/* Zoom: the block grows into place, tied to the scroll, as its slide comes up. */
-			gsap.utils.toArray<HTMLElement>('[data-zoom]').forEach((el) => {
-				gsap.fromTo(
-					el,
-					{ scale: 0.82, rotate: -5, y: 80, opacity: 0.15 },
-					{ scale: 1, rotate: 0, y: 0, opacity: 1, ease: 'none', scrollTrigger: { trigger: el, start: 'top bottom', end: 'top 40%', scrub: 0.5 } }
-				);
-			});
-
-			/* Section index numerals scrub with the scroll — quiet spatial anchor. */
-			gsap.utils.toArray<HTMLElement>('[data-spine]').forEach((el) => {
-				gsap.fromTo(
-					el,
-					{ opacity: 0.25 },
-					{
-						opacity: 1,
-						ease: 'none',
-						scrollTrigger: { trigger: el.closest('section'), start: 'top 70%', end: 'top 22%', scrub: 0.6 }
 					}
 				);
 			});

@@ -18,7 +18,7 @@ export type Env = {
 	APP_SECRET: string;
 	/** Local development only: show sign-in codes on screen and log emails instead of sending. */
 	DEV_MODE?: string;
-	/** Fine-grained GitHub token (Actions: read and write, on agenticaiuw/website) that starts the website rebuild. */
+	/** Fine-grained GitHub token (Actions: read and write, on agenticaiuw/hq) that starts the website rebuild. */
 	GITHUB_DISPATCH_TOKEN?: string;
 	/** Optional GitHub token (Actions: read and write, on agenticaiuw/hive) that triggers phone.yml for iPhone registration; falls back to GITHUB_DISPATCH_TOKEN. */
 	HIVE_DISPATCH_TOKEN?: string;
@@ -219,14 +219,11 @@ export type Viewer = Member & {
 	teamIds: Set<number>;
 	/** Teams this person leads. */
 	leadOf: Set<number>;
+	/** Teams whose handbook page this person may edit. */
+	canManagePageTeamIds?: Set<number>;
 	/** On the Business team, which runs the website, social posts and contacts. */
 	business: boolean;
 };
-
-export type AppEnv = { Bindings: Env; Variables: { viewer: Viewer } };
-
-/** One person's place on a team, with their name and club role. */
-export type TeamMemberRow = { team_id: number; member_id: number; is_lead: number; title: string; name: string; role: Role };
 
 export type Subteam = { id: number; team_id: number; name: string; description: string; archived: number };
 export type RosterMember = Pick<Member, 'id' | 'name' | 'email' | 'role' | 'available_hours'> & { is_lead: number; title: string; club_title?: string; is_owner?: number; can_manage_page: number };

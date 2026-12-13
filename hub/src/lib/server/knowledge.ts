@@ -32,15 +32,15 @@ export const socialCalendarSlug = async (db: D1Database) =>
 	(await first<{ slug: string }>(db, "SELECT slug FROM kb_pages WHERE has_social_calendar = 1 AND removed_at = '' LIMIT 1").catch(() => null))?.slug ?? 'business';
 export const latestVersion = (db: D1Database, pageId: number) => first<KbVersion>(db, `${VERSION} WHERE v.page_id = ? ORDER BY v.id DESC LIMIT 1`, pageId);
 export const versionById = (db: D1Database, pageId: number, id: number) => first<KbVersion>(db, `${VERSION} WHERE v.page_id = ? AND v.id = ?`, pageId, id);
-export const history = (db: D1Database, pageId: number) =>
-	all<Omit<KbVersion, 'body'>>(db, 'SELECT v.id, v.edited_at, v.note, m.name FROM kb_versions v LEFT JOIN members m ON m.id = v.edited_by WHERE v.page_id = ? ORDER BY v.id DESC LIMIT 50', pageId);
 
 export async function canEdit(db: D1Database, v: Viewer, p: Pick<KbPage, 'team_id' | 'audience' | 'created_by'>) {
 	if (isExec(v)) return true;
 	if (p.audience !== 'members') return false;
 	if (p.created_by != null && p.created_by === v.id) return true;
 	if (p.team_id == null) return false;
-	return v.leadOf.has(p.team_id) || !!(await first(db, 'SELECT 1 FROM team_members WHERE team_id = ? AND member_id = ? AND can_manage_page = 1', p.team_id, v.id));
+	if (v.leadOf.has(p.team_id)) return true;
+	if (v.canManagePageTeamIds) return v.canManagePageTeamIds.has(p.team_id);
+	return !!(await first(db, 'SELECT 1 FROM team_members WHERE team_id = ? AND member_id = ? AND can_manage_page = 1', p.team_id, v.id));
 }
 
 export const slugify = (title: string) => title.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'page';
