@@ -10,7 +10,7 @@ Agentic AI UW's Discord AI assistant, running on Cloudflare Workers, Durable Obj
 
 ```sh
 npm install
-node --test tests/*.test.mjs
+npm test
 BADGER_PUBLIC_URL=https://badger-bot.<subdomain>.workers.dev npm run typecheck
 ```
 
