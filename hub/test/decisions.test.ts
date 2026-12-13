@@ -252,7 +252,7 @@ test('extractSummaryDecisions and syncSummaryDecisions sync Decision blockquotes
 	assert.equal(extracted[2].text, "We'll use our built-in video conferencing for all online meetings");
 
 	await syncSummaryDecisions(db, evan, meeting, summaryHtml);
-	let all86 = await listVisibleDecisions(db, evan, { status: 'all', sourceMeetingId: 86 });
+	let all86 = await listVisibleDecisions(db, evan, { status: 'all', meetingId: 86 });
 	assert.equal(all86.length, 5, 'Should keep 2 voted decisions and add all 3 distinct summary decisions');
 	const synced = all86.filter((d) => d.decided_how === 'summary');
 	assert.equal(synced.length, 3);
@@ -265,13 +265,13 @@ test('extractSummaryDecisions and syncSummaryDecisions sync Decision blockquotes
 		'built-in video conferencing for all winter online meetings'
 	);
 	await syncSummaryDecisions(db, evan, meeting, editedHtml);
-	all86 = await listVisibleDecisions(db, evan, { status: 'all', sourceMeetingId: 86 });
+	all86 = await listVisibleDecisions(db, evan, { status: 'all', meetingId: 86 });
 	assert.equal(all86.length, 5);
 	assert.ok(all86.some((d) => d.title === "We'll use our built-in video conferencing for all winter online meetings"));
 
 	// Removing one unvoted summary blockquote deletes that summary row without touching voted decisions.
 	const trimmedHtml = `<blockquote><p><strong>Decision:</strong> Every all-lead meeting starts with written updates shared with the entire club every Sunday.</p></blockquote>`;
 	await syncSummaryDecisions(db, evan, meeting, trimmedHtml);
-	all86 = await listVisibleDecisions(db, evan, { status: 'all', sourceMeetingId: 86 });
+	all86 = await listVisibleDecisions(db, evan, { status: 'all', meetingId: 86 });
 	assert.equal(all86.length, 3, '2 voted decisions + 1 remaining summary decision');
 });

@@ -109,7 +109,10 @@ function setupDb() {
 			const stmt = {
 				bind: (...p: unknown[]) => ((params = p), stmt),
 				all: async () => ({ results: sql.prepare(q).all(...(params as never[])) }),
-				first: async () => sql.prepare(q).get(...(params as never[])) ?? null,
+				first: async (col?: string) => {
+					const row = sql.prepare(q).get(...(params as never[])) as Record<string, unknown> | undefined;
+					return row ? (col ? row[col] ?? null : row) : null;
+				},
 				run: async () => ({ meta: { last_row_id: Number(sql.prepare(q).run(...(params as never[])).lastInsertRowid) } })
 			};
 			return stmt;
@@ -127,9 +130,9 @@ test('migration 0059 sets flags, backfills board titles, syncs product-design sl
 	const { sql, db } = setupDb();
 
 	// 1. Business flag survives renaming the team.
-	assert.equal((await businessTeamId(db))?.id, 8);
+	assert.equal(await businessTeamId(db), 8);
 	sql.prepare("UPDATE teams SET name = 'Growth & Ops' WHERE id = 8").run();
-	assert.equal((await businessTeamId(db))?.id, 8);
+	assert.equal(await businessTeamId(db), 8);
 	const member = sql.prepare('SELECT * FROM members WHERE id = 3').get() as unknown as Member;
 	sql.prepare('INSERT INTO team_members (team_id, member_id) VALUES (8, 3)').run();
 	const viewer = await loadViewer(db, member);

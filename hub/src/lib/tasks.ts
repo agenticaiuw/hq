@@ -23,10 +23,10 @@ export const ACTIVITY_VERB: Record<string, string> = {
 type Foldable = { id: number; status: string; repeat_days: number; title: string; assignee_id: number; team_id: number | null; due_date: string; also?: number[] };
 export const dailyKey = (t: Pick<Foldable, 'title' | 'assignee_id' | 'team_id'>) => `${t.assignee_id}|${t.team_id ?? ''}|${t.title}`;
 
-export function foldDaily<T extends Foldable>(tasks: T[]): T[] {
+export function foldDaily<T extends Foldable>(tasks: T[]): (T & { also?: number[] })[] {
 	const days = new Map<string, T[]>();
 	for (const t of tasks) if (t.repeat_days === 1 && t.status === 'open') (days.get(dailyKey(t)) ?? days.set(dailyKey(t), []).get(dailyKey(t))!).push(t);
-	const out: T[] = [];
+	const out: (T & { also?: number[] })[] = [];
 	for (const t of tasks) {
 		const copies = t.repeat_days === 1 && t.status === 'open' ? days.get(dailyKey(t))! : [t];
 		if (copies.length < 2) { out.push(t); continue; }

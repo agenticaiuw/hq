@@ -408,7 +408,7 @@ test('nested email groups: official members ⊂ students (no ForwardFest-only) a
 
 	// Sending to 81 BCC recipients splits into two batches (50 + 31).
 	const deliveries: Parameters<SendEmailBinding['send']>[0][] = [];
-	env.DEV_MODE = undefined;
+	delete (env as { DEV_MODE?: string }).DEV_MODE;
 	env.EMAIL = {
 		send: async (m) => {
 			deliveries.push(m);
@@ -428,7 +428,7 @@ test('inline images render with cid in HTML, send as inline attachments, and sur
 	const { env, sql } = fakeEnv();
 	sql.exec("INSERT INTO members (id, name) VALUES (1, 'Evan Liu')");
 	const deliveries: Parameters<SendEmailBinding['send']>[0][] = [];
-	env.DEV_MODE = undefined;
+	delete (env as { DEV_MODE?: string }).DEV_MODE;
 	env.EMAIL = {
 		send: async (m) => {
 			deliveries.push(m);

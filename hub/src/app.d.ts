@@ -14,4 +14,10 @@ declare global {
 	}
 }
 
+declare module 'svelte/elements' {
+	interface HTMLAttributes<T> {
+		onhubsubmitted?: (event: CustomEvent) => void;
+	}
+}
+
 export {};

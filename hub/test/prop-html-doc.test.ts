@@ -121,7 +121,7 @@ test('P2.5 agendaDocument round-trip & planLines minimal-diff bijection', async 
 		{ runs: 200 },
 		(rng) => {
 			const agenda = `Intro ${rng.str(alpha, 3, 15).trim()}`;
-			const checklist = Array.from({ length: rng.int(0, 4) }, (_, i) => ({ title: `Task ${i} ${rng.int(1, 9)}`, done: rng.bool() ? 1 : 0 }));
+			const checklist = Array.from({ length: rng.int(0, 4) }, (_, i) => ({ title: `Task ${i} ${rng.int(1, 9)}`, done: rng.bool() }));
 			const decisions = Array.from({ length: rng.int(0, 3) }, (_, i) => ({
 				question: `Question ${i}`,
 				summary: rng.bool(0.6) ? `Answer ${i}` : ''

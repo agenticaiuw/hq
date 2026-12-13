@@ -42,12 +42,12 @@ function makeRoom() {
 	const origResponse = globalThis.Response;
 	// Node's Response rejects status 101; allow 101 for Durable Object WebSocket upgrade unit testing.
 	class UpgradeResponse extends origResponse {
-		webSocket?: unknown;
+		override readonly webSocket: WebSocket | null = null;
 		constructor(body: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
 			if (init?.status === 101) {
 				super(null, { status: 200 });
 				Object.defineProperty(this, 'status', { value: 101 });
-				this.webSocket = init.webSocket;
+				Object.defineProperty(this, 'webSocket', { value: init.webSocket ?? null });
 			} else {
 				super(body, init);
 			}

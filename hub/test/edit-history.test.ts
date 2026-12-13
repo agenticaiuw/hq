@@ -57,6 +57,7 @@ function fakeDb() {
 const emptyContact = (organization: string) => ({
 	organization,
 	name: '',
+	scope: 'UW',
 	kind: 'Grant',
 	region: '',
 	email: '',

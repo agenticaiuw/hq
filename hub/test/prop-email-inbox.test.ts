@@ -100,7 +100,7 @@ test('P5.3 splitQuote, baseSubject, parseHeaderDate, earliestThreadDate, replyTa
 			const y = Number(parsed.slice(0, 4));
 			assert.ok(y >= 2020 && y <= 2100);
 		}
-		const earliest = earliestThreadDate([{ created_at: '2026-11-20T12:00:00Z', body_text: `Date: ${dateStr}\nHello` }], '2026-11-20');
+		const earliest = earliestThreadDate([{ created_at: '2026-11-20T12:00:00Z', text: `Date: ${dateStr}\nHello` }], '2026-11-20');
 		assert.ok(earliest <= '2026-11-20');
 
 		const targets = replyTargets([{

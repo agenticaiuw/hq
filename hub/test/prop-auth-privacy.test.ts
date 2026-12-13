@@ -28,18 +28,18 @@ test('P1.1 exec-entity non-leakage & permission implication lattice', async () =
 			const leadOf = new Set([...teamIds].filter(() => rng.bool(0.4)));
 			const v = mkViewer({ id: rng.int(1, 5), role, is_owner: role === 'exec' && rng.bool(0.3) ? 1 : 0, business: rng.bool(0.3), teamIds, leadOf });
 			const teamId = rng.bool(0.2) ? null : rng.pick(teamPool);
-			const teamKind = teamId === 1 ? 'exec' : teamId ? 'project' : null;
-			const task: TaskRow = {
+			const teamKind: 'exec' | 'project' | null = teamId === 1 ? 'exec' : teamId ? 'project' : null;
+			const task = {
 				id: 1, title: 'T', details: '', assignee_id: rng.int(1, 5), assigned_by: rng.int(1, 5), team_id: teamId,
 				due_date: '2026-12-20', due_time: '', status: 'open', urgent: 0, reminders: '', repeat_days: 0,
-				repeat_until: null, repeated: 0, completed_at: null, team_kind: teamKind ?? undefined
-			};
-			const meeting: MeetingRow = {
+				repeat_until: null, repeated: 0, completed_at: null, team_kind: teamKind
+			} as unknown as TaskRow;
+			const meeting = {
 				id: 1, team_id: teamId ?? 2, kind: rng.bool(0.2) ? 'event' : 'meeting', title: 'M', date: '2026-12-20',
 				time: '18:00', end_time: '19:00', location: 'Room', host_id: rng.int(1, 5), cohost_id: rng.bool(0.3) ? rng.int(1, 5) : null,
 				all_leads: rng.bool(0.2) ? 1 : 0, created_by: rng.int(1, 5), team_kind: teamKind ?? 'project',
-				teams: teamId ? [{ id: teamId, name: 'Team', kind: teamKind ?? 'project' }] : []
-			};
+				teams_json: JSON.stringify(teamId ? [{ id: teamId, name: 'Team', kind: teamKind ?? 'project' }] : [])
+			} as unknown as MeetingRow;
 			const scope = rng.pick(['club', 'all_leads', 'exec', 'team'] as const);
 			const decision = { scope, team_id: teamId, team_kind: teamKind };
 			return { v, task, meeting, decision, teamId, teamKind };
@@ -148,7 +148,7 @@ test('P1.2 JS-vs-SQL TASK_VISIBLE and MEETING_VISIBLE parity across random DB wo
 					(sql.prepare(`SELECT t.id FROM tasks t LEFT JOIN teams tm ON tm.id = t.team_id WHERE ${tVis}`).all(v.id) as Array<{ id: number }>).map((r) => r.id)
 				);
 				for (const t of tasks) {
-					const row = { ...t, title: '', details: '', due_date: '', due_time: '', status: 'open' as const, urgent: 0, reminders: '', repeat_days: 0, repeat_until: null, repeated: 0, completed_at: null, team_kind: teams.find((x) => x.id === t.team_id)?.kind };
+					const row = { ...t, title: '', details: '', due_date: '', due_time: '', status: 'open' as const, urgent: 0, reminders: '', repeat_days: 0, repeat_until: null, repeated: 0, completed_at: null, team_kind: teams.find((x) => x.id === t.team_id)?.kind ?? null } as unknown as TaskRow;
 					assert.equal(sqlTaskIds.has(t.id), canSeeTask(v, row), `task ${t.id} viewer ${v.id}`);
 				}
 				const mVis = visible(v, MEETING_VISIBLE);
@@ -158,7 +158,7 @@ test('P1.2 JS-vs-SQL TASK_VISIBLE and MEETING_VISIBLE parity across random DB wo
 				for (const mt of meetings) {
 					const tKind = teams.find((x) => x.id === mt.team_id)!.kind;
 					const listed = mt.invites.includes(v.id);
-					const row = { ...mt, title: '', date: '', time: '', end_time: '', location: '', team_kind: tKind, teams: [{ id: mt.team_id, name: `T${mt.team_id}`, kind: tKind }] } as MeetingRow;
+					const row = { ...mt, title: '', date: '', time: '', end_time: '', location: '', team_kind: tKind, teams_json: JSON.stringify([{ id: mt.team_id, name: `T${mt.team_id}`, kind: tKind }]) } as unknown as MeetingRow;
 					assert.equal(sqlMeetingIds.has(mt.id), canSeeMeeting(v, row, listed), `meeting ${mt.id} viewer ${v.id}`);
 				}
 			}

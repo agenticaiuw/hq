@@ -1,0 +1,77 @@
+# Runs unit tests, property-based invariant suites, typechecks, and production builds
+# across Hub, Badger Bot, and Website on every PR, push to main, and nightly fuzz run.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 7 * * *'
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hub:
+    name: hub
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hub
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: hub/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - name: Property tests (random seed)
+        run: PROP_SEED=$((RANDOM * 65536 + RANDOM)) npm test
+      - run: npm run build
+
+  badger-bot:
+    name: badger-bot
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: badger-bot
+    env:
+      BADGER_PUBLIC_URL: https://badger-bot.example.workers.dev
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: badger-bot/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Property tests (random seed)
+        run: PROP_SEED=$((RANDOM * 65536 + RANDOM)) npm test
+
+  website:
+    name: website
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci
+      - run: npm run build

@@ -83,13 +83,14 @@ test('P3.1 decision governance state machine across 6 roles', async () => {
 			} else if (s.op === 'overturn' && before.status === 'active') {
 				try {
 					const res = await proposeOrApplyOverturn(db, actor, dId, { title: `Overturn ${dId}`, scope: 'club', teamId: null });
-					if (res.mode === 'applied') {
+					const created = (await getDecisionById(db, ACTORS[0], res.newId))!;
+					if (res.status === 'active') {
 						assert.equal(isPresident(actor), true);
 						assert.equal((await getDecisionById(db, ACTORS[0], dId))?.status, 'superseded');
 					} else {
-						assert.equal(res.decision.scope, before.scope);
-						assert.equal(res.decision.team_id, before.team_id);
-						ids.push(res.decision.id);
+						assert.equal(created.scope, before.scope);
+						assert.equal(created.team_id, before.team_id);
+						ids.push(res.newId);
 					}
 				} catch {}
 			}
@@ -173,7 +174,7 @@ test('P3.3 blind round zero-leakage, embedded ask isolation, and meeting time/ti
 		const mark = selfReport === null ? null : { status: 'present' as const, self_report: selfReport };
 		const canIn = mayCheckIn({ kind, date, time, end_time }, 'UTC', mark, nowDate);
 		if (!(timing.started && !timing.ended) || (mark && mark.self_report !== 1)) assert.equal(canIn, false);
-		assert.equal(titleMentionsTeam(qualifiedMeetingTitle(rawTitle, team, allLeads), team, allLeads), true);
+		assert.equal(titleMentionsTeam(qualifiedMeetingTitle(rawTitle, team, Boolean(allLeads)), team, Boolean(allLeads)), true);
 		assert.ok(stripTeamPrefix(rawTitle, team).length > 0);
 	});
 });

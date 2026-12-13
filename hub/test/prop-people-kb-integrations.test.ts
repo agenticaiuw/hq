@@ -119,7 +119,7 @@ test('P6.3 Discord/GitHub privacy fail-closed, webhook/HMAC/mirror guards, and K
 
 	// Discord privacy fails closed when channel metadata is missing (is_private IS NULL)
 	await ingestDiscordSync(db, {
-		channels: [{ id: 'pub', name: 'general', is_private: 0 }, { id: 'priv', name: 'exec', is_private: 1 }],
+		channels: [{ id: 'pub', name: 'general', is_private: false }, { id: 'priv', name: 'exec', is_private: true }],
 		messages: [
 			{ id: 'm1', channel_id: 'pub', author_id: 'u1', author_name: 'A', content: 'hi', created_at: '2026-12-01T00:00:00Z' },
 			{ id: 'm2', channel_id: 'priv', author_id: 'u1', author_name: 'A', content: 'secret', created_at: '2026-12-01T00:01:00Z' },
