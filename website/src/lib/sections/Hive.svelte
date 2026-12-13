@@ -14,6 +14,8 @@
 		linux: { name: 'Linux' }
 	};
 	const extension = 'Hive-Browser.zip';
+	// The puzzle piece that stands for the browser extension, in the hero and on slide 2.
+	const puzzle = 'M9 4.5a2 2 0 1 1 4 0V6h3.5A1.5 1.5 0 0 1 18 7.5V11h1.5a2 2 0 1 1 0 4H18v3.5a1.5 1.5 0 0 1-1.5 1.5H13v-1.5a2 2 0 1 0-4 0V20H5.5A1.5 1.5 0 0 1 4 18.5V15h1.5a2 2 0 1 0 0-4H4V7.5A1.5 1.5 0 0 1 5.5 6H9V4.5Z';
 	const apk = 'Hive-Android.apk';
 	// Anyone with a computer self-signs Hive with their own free Apple ID through SideStore: no registration and no
 	// device cap, and the source feed keeps it updated. This unsigned build is what the feed installs.
@@ -27,7 +29,7 @@
 	// A cloud server has no browser: this one command fetches the Linux build for its processor.
 	const linux = `curl -fLo hive-server ${builds}hive-server-linux-$(uname -m) && chmod +x hive-server && sudo ./hive-server`;
 	const APP_NOTE = 'Includes Hive built in. Open it, sign in to Claude or ChatGPT, and start right on your computer — or pair it to an existing Hive.';
-	const SERVER_NOTE = 'Optional standalone server for a computer that stays on 24/7 (an old laptop, home desktop, or cloud VM).';
+	const SERVER_NOTE = 'For a computer that stays on 24/7, like an old laptop at home.';
 	const MAC_INSTALL = 'Open Hive-Mac.dmg and double-click Hive. It installs in Applications and opens automatically.';
 
 	// The visitor's system: Mac, Windows, and Android download directly in one click; iPhone/Linux open a short sheet.
@@ -53,7 +55,14 @@
 	function open(v: 'pick' | 'all', section = '') {
 		view = v;
 		dialog.showModal();
-		if (section) requestAnimationFrame(() => dialog.querySelector(`#${section}`)?.scrollIntoView({ block: 'start' }));
+		// Opened from a card on the page: start at that group, with keyboard focus there too rather than up at the close button.
+		if (section) requestAnimationFrame(() => {
+			const group = dialog.querySelector<HTMLElement>(`#${section}`);
+			if (!group) return;
+			group.tabIndex = -1;
+			group.focus({ preventScroll: true });
+			group.scrollIntoView({ block: 'start' });
+		});
 	}
 	let copied = $state('');
 	async function copy(text: string) {
@@ -99,7 +108,7 @@
 					{/if}
 					<div class="get-more">
 						<a class="store" href={builds + extension} download title="Browser extension for Chrome, Edge and Brave">
-							<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4.5a2 2 0 1 1 4 0V6h3.5A1.5 1.5 0 0 1 18 7.5V11h1.5a2 2 0 1 1 0 4H18v3.5a1.5 1.5 0 0 1-1.5 1.5H13v-1.5a2 2 0 1 0-4 0V20H5.5A1.5 1.5 0 0 1 4 18.5V15h1.5a2 2 0 1 0 0-4H4V7.5A1.5 1.5 0 0 1 5.5 6H9V4.5Z" /></svg>
+							<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={puzzle} /></svg>
 							Extension
 						</a>
 						<a class="store" href={builds + apk} download title="Android app (Android 11 or newer)">
@@ -169,7 +178,7 @@
 			</ul>
 			<p class="hint">{MAC_INSTALL}</p>
 
-			<h3 class="group" id="dl-browser">Browser extension <span>For Chrome, Edge and Brave. On Mac, Hive for Safari comes inside the Mac app — enable it in Safari Settings → Extensions.</span></h3>
+			<h3 class="group" id="dl-browser">Browser extension <span>For Chrome, Edge and Brave. Hive for Safari comes inside the Mac and iPhone apps — turn it on in Safari's Extensions settings.</span></h3>
 			<ul class="files" role="list">
 				<li><a class="card file" href={builds + extension} download>
 					<span class="file-name">Chrome, Edge, Brave</span>
@@ -212,6 +221,28 @@
 		{/if}
 	</div>
 </dialog>
+
+<!-- Slide 2: where Hive runs. This computer by default, an old laptop at home for 24/7, and extras added locally. -->
+<section class="slide hive-runs" aria-labelledby="runs-heading">
+	<div class="shell">
+		<h2 id="runs-heading" class="slide-title" data-reveal>Runs on your own Mac or PC</h2>
+		<p class="lede" data-reveal>No cloud VM required. Hive works inside the browser you're already signed in to.</p>
+		<ul class="runs" role="list" data-stagger>
+			<li class="card run" data-reveal>
+				<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5" /><path d="M2 19h20" /></svg>
+				<h3>Old laptop? Free 24/7 server.</h3>
+				<p>Leave it plugged in on home <span class="whitespace-nowrap">Wi-Fi</span> and your agents keep working while your main laptop sleeps, without the <span class="whitespace-nowrap">anti-bot</span> and 2FA blocks that datacenter servers face.</p>
+				<button type="button" class="run-go" onclick={() => open('all', 'dl-server')} aria-haspopup="dialog">Set it up <span aria-hidden="true">→</span></button>
+			</li>
+			<li class="card run" data-reveal>
+				<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={puzzle} /></svg>
+				<h3>Extensions and add-ons</h3>
+				<p>The Safari extension is already built into the Mac and iPhone apps. Extras like NVIDIA Parakeet voice dictation or your own workflows install as local <span class="whitespace-nowrap">add-ons</span>, keeping Hive itself light.</p>
+				<a class="run-go" href={builds + extension} download>Chrome &amp; Edge extension <span aria-hidden="true">↓</span></a>
+			</li>
+		</ul>
+	</div>
+</section>
 
 <!-- Slide 3: this semester's plan. -->
 {#if project.semester?.length}
@@ -263,6 +294,8 @@
 	.hint { margin-top: 1rem; font-size: 0.95rem; line-height: 1.5; text-wrap: balance; color: var(--muted); }
 	.chooser .show-all { margin: 1rem 0 0; }
 	.group { margin-top: 1.6rem; font-family: var(--font-sans); font-size: 1.25rem; font-weight: 900; letter-spacing: -0.02em; scroll-margin-top: 1rem; }
+	/* A heading only takes focus when a card opens the window at it; it isn't something to press. */
+	.group:focus { outline: none; }
 	.group:first-of-type { margin-top: 0; padding-right: 2.5rem; }
 	.group span { display: block; margin-top: 0.25rem; font-family: var(--font-body, inherit); font-size: 0.95rem; font-weight: 400; letter-spacing: 0; line-height: 1.5; text-wrap: balance; color: var(--muted); }
 	.files { display: grid; gap: 0.65rem; margin-top: 0.75rem; list-style: none; padding: 0; }
@@ -321,7 +354,7 @@
 	.store { display: inline-flex; align-items: center; gap: 0.4rem; height: 2.1rem; padding: 0 0.75rem; border-radius: 999px; border: 1.5px solid var(--line-strong); font-family: var(--font-sans); font-size: 0.85rem; font-weight: 700; color: var(--fg); transition: border-color 0.2s ease; }
 	a.store:hover, a.store:focus-visible, button.store:hover, button.store:focus-visible { border-color: var(--fg); }
 	.show-all { margin-left: 0.35rem; font-family: var(--font-sans); font-weight: 700; color: var(--accent); }
-	.show-all:hover, .show-all:focus-visible, a.option-go:hover, a.option-go:focus-visible, a.file-get:hover, a.file-get:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+	.show-all:hover, .show-all:focus-visible, a.option-go:hover, a.option-go:focus-visible, a.file-get:hover, a.file-get:focus-visible, .run-go:hover, .run-go:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
 	.cue {
 		position: absolute;
 		inset-inline: 0;
@@ -335,6 +368,30 @@
 		0%, 100% { transform: translateY(0); opacity: 0.6; }
 		50% { transform: translateY(6px); opacity: 1; }
 	}
+
+	/* ---- slide 2: where Hive runs ---- */
+	.lede { margin-top: clamp(0.6rem, 2svh, 1.1rem); max-width: 48rem; font-size: clamp(1rem, min(1.5vw, 2.6svh), 1.25rem); line-height: 1.55; text-wrap: balance; color: var(--muted); }
+	.runs {
+		display: grid;
+		gap: clamp(0.75rem, 1.6svh, 1rem);
+		margin-top: clamp(1.1rem, 3.5svh, 2.25rem);
+		list-style: none;
+		padding: 0;
+	}
+	@media (min-width: 700px) { .runs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+	.run {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: clamp(0.5rem, 1.6svh, 1rem);
+		min-width: 0;
+		padding: clamp(1.1rem, min(2vw, 3.2svh), 1.75rem);
+	}
+	.run svg { flex: none; color: var(--accent); }
+	.run h3 { font-family: var(--font-sans); font-size: clamp(1.4rem, min(2.4vw, 4svh), 1.75rem); font-weight: 900; letter-spacing: -0.03em; }
+	/* The text fills the card, so both links sit on the same line at the bottom. */
+	.run p { flex: 1; font-size: clamp(1rem, min(1.4vw, 2.5svh), 1.15rem); line-height: 1.5; text-wrap: balance; color: var(--muted); }
+	.run-go { font-family: var(--font-sans); font-weight: 700; color: var(--accent); }
 
 	/* ---- plan slide ---- */
 	.points {
@@ -352,7 +409,8 @@
 		min-width: 0;
 		padding: clamp(1.1rem, min(2vw, 3.2svh), 1.75rem);
 	}
-	.point:first-child { background: linear-gradient(180deg, color-mix(in oklab, var(--surface-2) 55%, var(--surface)), var(--surface) 45%); border-color: var(--line); }
+	/* The first card on a slide is lifted a little: the semester's lead goal, and the 24/7 laptop callout. */
+	.point:first-child, .run:first-child { background: linear-gradient(180deg, color-mix(in oklab, var(--surface-2) 55%, var(--surface)), var(--surface) 45%); border-color: var(--line); }
 	.num {
 		font-family: var(--font-sans);
 		font-size: clamp(1.9rem, min(3.4vw, 6svh), 3.1rem);
