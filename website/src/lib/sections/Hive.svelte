@@ -21,11 +21,8 @@
 	// device cap, and the source feed keeps it updated. This unsigned build is what the feed installs.
 	const ipa = 'Hive-Unsigned.ipa';
 	const source = 'https://agenticaiuw.github.io/hive/source.json';
-	// Club members can instead register their iPhone UDID in two taps on the Member Hub, which triggers a signed
-	// build and unlocks the over-the-air Install Hive link once their device is included.
-	const iphoneHub = 'https://hub.agenticaiuw.com/hive-iphone';
-	// Developer Mode shows up in Settings only once the iPhone has been paired with a computer: SideStore's USB setup or the Hive Mac app does that.
-	const DEV_MODE = 'Plug your iPhone into your computer (on a Mac, with Hive open) and tap Trust on the iPhone. Then on the iPhone open Settings > Privacy & Security > Developer Mode, turn it on, and tap Restart. After it restarts, tap Turn On and enter your passcode.';
+	// Developer Mode shows up in Settings only once the iPhone has been paired with a computer via SideStore's USB setup.
+	const DEV_MODE = 'First-time iPhone setup: after plugging into your computer, turn on Settings > Privacy & Security > Developer Mode and restart if prompted.';
 	// A cloud server has no browser: this one command fetches the Linux build for its processor.
 	const linux = `curl -fLo hive-server ${builds}hive-server-linux-$(uname -m) && chmod +x hive-server && sudo ./hive-server`;
 	const APP_NOTE = 'Includes Hive built in. Open it, sign in to Claude or ChatGPT, and start right on your computer — or pair it to an existing Hive.';
@@ -146,24 +143,37 @@
 			</div>
 			<button type="button" class="show-all" onclick={() => (view = 'all')}>Show all downloads</button>
 		{:else if view === 'pick'}
-			<!-- iPhone sheet: anyone with a computer self-signs through SideStore; club members take the two-tap Hub install. -->
+			<!-- Unified iPhone sheet: one clear 3-step SideStore flow for everyone (including club members). -->
 			<h2 id="chooser-title" class="chooser-title">Hive for iPhone</h2>
-			<p class="chooser-lede">Hive isn't in the App Store yet. Choose how to install it:</p>
-			<div class="options">
-				<div class="card option">
-					<span class="option-name">I have a computer</span>
-					<span class="option-note">Mac, Windows, or Linux. Install with SideStore: unlimited users, no registration. Add Hive's source in SideStore, or self-sign {ipa} with your own free Apple ID. A 30-second one-time USB setup, then it refreshes itself over Wi-Fi.</span>
-					{@render copyable(source, 'Copy source URL')}
-					<a class="option-go" href={builds + ipa} download>Download {ipa} <span aria-hidden="true">↓</span></a>
-				</div>
-				<a class="card option" href={iphoneHub} target="_blank" rel="noopener noreferrer">
-					<span class="option-name">UW club member</span>
-					<span class="option-note">Sign in with your club email on the Member Hub to register this iPhone, then install Hive over the air in two taps.</span>
-					<span class="option-go">Continue to Member Hub <span aria-hidden="true">→</span></span>
-				</a>
+			<p class="chooser-lede">Not on the App Store yet — install in 3 quick steps with a free Apple ID (refreshes itself over Wi-Fi):</p>
+			<ol class="ios-steps">
+				<li class="card ios-step">
+					<span class="ios-num">1</span>
+					<div class="ios-body">
+						<strong>Install SideStore once via USB</strong>
+						<span>Use any Mac, Windows, or Linux computer (~30s): <a class="option-go" href="https://sidestore.io/" target="_blank" rel="noopener noreferrer">sidestore.io ↗</a></span>
+					</div>
+				</li>
+				<li class="card ios-step">
+					<span class="ios-num">2</span>
+					<div class="ios-body">
+						<strong>Add Hive in SideStore</strong>
+						<span>Open <em>Sources → +</em> and paste this link:</span>
+						{@render copyable(source, 'Copy source URL')}
+					</div>
+				</li>
+				<li class="card ios-step">
+					<span class="ios-num">3</span>
+					<div class="ios-body">
+						<strong>Tap Install &amp; enable Developer Mode</strong>
+						<span>If prompted, open <em>Settings → Privacy &amp; Security → Developer Mode</em> and restart.</span>
+					</div>
+				</li>
+			</ol>
+			<div class="ios-foot">
+				<a class="option-go" href={builds + ipa} download>Download {ipa} <span aria-hidden="true">↓</span></a>
+				<button type="button" class="show-all" onclick={() => (view = 'all')}>Show all downloads</button>
 			</div>
-			<p class="hint">{DEV_MODE}</p>
-			<button type="button" class="show-all" onclick={() => (view = 'all')}>Show all downloads</button>
 		{:else}
 			<!-- Every download, starting with the one-download desktop app. -->
 
@@ -186,19 +196,15 @@
 				</a></li>
 			</ul>
 
-			<h3 class="group" id="dl-phone">Phones <span>Pair with your Hive Server using the peer-to-peer link under Devices — no VPN app or extra accounts needed.</span></h3>
+			<h3 class="group" id="dl-phone">Phones <span>Pair with your Hive Server using the peer-to-peer link under Settings — no VPN app or extra accounts needed.</span></h3>
 			<ul class="files" role="list">
 				<li><a class="card file" class:mine={os === 'android'} href={builds + apk} download>
 					<span class="file-name">Android (11 or newer){#if os === 'android'}<span class="mine-tag">This phone</span>{/if}</span>
 					<span class="file-get">{apk} <span aria-hidden="true">↓</span></span>
 				</a></li>
-				<li><a class="card file" href={iphoneHub} target="_blank" rel="noopener noreferrer">
-					<span class="file-name">iPhone (UW club members)</span>
-					<span class="file-get">Member Hub, 2-tap install <span aria-hidden="true">→</span></span>
-				</a></li>
 				<li class="card file wide" class:mine={os === 'ios'}>
-					<span class="file-name">iPhone with a computer (SideStore){#if os === 'ios'}<span class="mine-tag">This iPhone</span>{/if}</span>
-					<span class="option-note">Mac, Windows, or Linux. Unlimited users, no registration: add Hive's source in SideStore, or self-sign {ipa} with your own free Apple ID. A 30-second one-time USB setup, then it refreshes itself over Wi-Fi.</span>
+					<span class="file-name">iPhone (via SideStore){#if os === 'ios'}<span class="mine-tag">This iPhone</span>{/if}</span>
+					<span class="option-note">1. Install <a class="option-go" href="https://sidestore.io/" target="_blank" rel="noopener noreferrer">SideStore ↗</a> once via USB (Mac/Windows/Linux). 2. In SideStore, tap <em>Sources → +</em> and paste Hive's link below. 3. Install Hive — refreshes itself over Wi-Fi.</span>
 					{@render copyable(source, 'Copy source URL')}
 					<a class="file-get" href={builds + ipa} download>{ipa} <span aria-hidden="true">↓</span></a>
 				</li>
@@ -283,10 +289,13 @@
 	.close:hover, .close:focus-visible { color: var(--fg); background: var(--surface-2); }
 	.chooser-title { padding-right: 2.5rem; font-family: var(--font-sans); font-size: clamp(1.6rem, 4vw, 2.2rem); font-weight: 900; letter-spacing: -0.03em; line-height: 1.1; }
 	.chooser-lede { margin-top: 0.5rem; max-width: 40rem; font-size: 1.05rem; line-height: 1.55; text-wrap: balance; color: var(--muted); }
-	.options { display: grid; gap: 0.9rem; margin-top: 1.25rem; }
-	@media (min-width: 640px) { .options { grid-template-columns: 1fr 1fr; } }
-	.option { display: flex; flex-direction: column; gap: 0.55rem; padding: clamp(1.1rem, 2.5vw, 1.5rem); text-align: left; transition: border-color 0.2s ease, transform 0.25s var(--ease-spring); }
-	a.option:hover, a.option:focus-visible { border-color: var(--accent); transform: translateY(-2px); }
+	.ios-steps { display: grid; gap: 0.7rem; margin-top: 1.1rem; list-style: none; padding: 0; }
+	.ios-step { display: flex; align-items: flex-start; gap: 0.85rem; padding: 0.95rem 1.1rem; }
+	.ios-num { flex: none; width: 1.7rem; height: 1.7rem; display: grid; place-items: center; border-radius: 999px; background: var(--accent-surface); border: 1px solid var(--accent-border); font-family: var(--font-sans); font-size: 0.85rem; font-weight: 800; color: var(--accent); }
+	.ios-body { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; flex: 1; font-size: 0.96rem; line-height: 1.45; color: var(--muted); }
+	.ios-body strong { font-family: var(--font-sans); font-size: 1.05rem; font-weight: 800; color: var(--fg); }
+	.ios-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; margin-top: 1rem; }
+	.ios-foot .option-go, .ios-foot .show-all { margin: 0; }
 	.option.solo { margin-top: 1.25rem; }
 	.option-name { font-family: var(--font-sans); font-size: clamp(1.4rem, 3vw, 1.75rem); font-weight: 900; letter-spacing: -0.03em; }
 	.option-note { flex: 1; font-size: 1rem; line-height: 1.5; text-wrap: balance; color: var(--muted); }
