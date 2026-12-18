@@ -149,17 +149,17 @@
 				<li class="card ios-step">
 					<span class="ios-num">1</span>
 					<div class="ios-body">
-						<span class="ios-dev">On your computer &amp; iPhone</span>
-						<strong>Install SideStore on your iPhone</strong>
-						<span>Connect your iPhone to any Mac, Windows, or Linux computer with a USB cable and follow <a class="option-go" href="https://sidestore.io/" target="_blank" rel="noopener noreferrer">sidestore.io ↗</a>. One-time only — unplug once done.</span>
+						<span class="ios-dev">On your computer (Mac / PC)</span>
+						<strong>Use your computer to put SideStore on your iPhone</strong>
+						<span>Open <a class="option-go" href="https://sidestore.io/" target="_blank" rel="noopener noreferrer">sidestore.io ↗</a> <strong>on your computer</strong> (not your iPhone), download <em>iloader</em>, plug your iPhone in with a USB cable, and let iloader install the <em>SideStore</em> app onto your iPhone. Unplug once done.</span>
 					</div>
 				</li>
 				<li class="card ios-step">
 					<span class="ios-num">2</span>
 					<div class="ios-body">
 						<span class="ios-dev">On your iPhone</span>
-						<strong>Add Hive to SideStore</strong>
-						<span>Open the <em>SideStore</em> app on your iPhone, tap <em>Sources → +</em>, and paste this link:</span>
+						<strong>Connect LocalDevVPN &amp; add Hive in SideStore</strong>
+						<span>Install <em>LocalDevVPN</em> from the Apple App Store and turn it on. Then open <em>SideStore</em> on your iPhone, tap <em>Sources → +</em>, and paste this link:</span>
 						{@render copyable(source, 'Copy link')}
 					</div>
 				</li>
@@ -167,8 +167,8 @@
 					<span class="ios-num">3</span>
 					<div class="ios-body">
 						<span class="ios-dev">On your iPhone</span>
-						<strong>Install &amp; turn on Developer Mode</strong>
-						<span>Tap <em>Hive → Install</em> in SideStore. If iOS asks, open <em>iPhone Settings → Privacy &amp; Security → Developer Mode</em>, turn it on, and restart your iPhone.</span>
+						<strong>Install Hive</strong>
+						<span>Tap <em>Hive → Install</em> inside SideStore. If iOS asks, open <em>iPhone Settings → Privacy &amp; Security → Developer Mode</em>, turn it on, and restart your iPhone.</span>
 					</div>
 				</li>
 			</ol>
@@ -297,7 +297,7 @@
 	.ios-dev { font-family: var(--font-sans); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
 	.ios-body strong { font-family: var(--font-sans); font-size: 1.05rem; font-weight: 800; color: var(--fg); }
 	.ios-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; margin-top: 1rem; }
-	.ios-foot .option-go, .ios-foot .show-all { margin: 0; }
+	.ios-foot .show-all { margin: 0; }
 	.option.solo { margin-top: 1.25rem; }
 	.option-name { font-family: var(--font-sans); font-size: clamp(1.4rem, 3vw, 1.75rem); font-weight: 900; letter-spacing: -0.03em; }
 	.option-note { flex: 1; font-size: 1rem; line-height: 1.5; text-wrap: balance; color: var(--muted); }
