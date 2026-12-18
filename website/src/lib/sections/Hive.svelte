@@ -143,35 +143,36 @@
 			</div>
 			<button type="button" class="show-all" onclick={() => (view = 'all')}>Show all downloads</button>
 		{:else if view === 'pick'}
-			<!-- Unified iPhone sheet: one clear 3-step SideStore flow for everyone (including club members). -->
+			<!-- Unified iPhone sheet: device-explicit 3-step SideStore flow for everyone. -->
 			<h2 id="chooser-title" class="chooser-title">Hive for iPhone</h2>
-			<p class="chooser-lede">Not on the App Store yet — install in 3 quick steps with a free Apple ID (refreshes itself over Wi-Fi):</p>
 			<ol class="ios-steps">
 				<li class="card ios-step">
 					<span class="ios-num">1</span>
 					<div class="ios-body">
-						<strong>Install SideStore once via USB</strong>
-						<span>Use any Mac, Windows, or Linux computer (~30s): <a class="option-go" href="https://sidestore.io/" target="_blank" rel="noopener noreferrer">sidestore.io ↗</a></span>
+						<span class="ios-dev">On your computer &amp; iPhone</span>
+						<strong>Install SideStore on your iPhone</strong>
+						<span>Connect your iPhone to any Mac, Windows, or Linux computer with a USB cable and follow <a class="option-go" href="https://sidestore.io/" target="_blank" rel="noopener noreferrer">sidestore.io ↗</a>. One-time only — unplug once done.</span>
 					</div>
 				</li>
 				<li class="card ios-step">
 					<span class="ios-num">2</span>
 					<div class="ios-body">
-						<strong>Add Hive in SideStore</strong>
-						<span>Open <em>Sources → +</em> and paste this link:</span>
-						{@render copyable(source, 'Copy source URL')}
+						<span class="ios-dev">On your iPhone</span>
+						<strong>Add Hive to SideStore</strong>
+						<span>Open the <em>SideStore</em> app on your iPhone, tap <em>Sources → +</em>, and paste this link:</span>
+						{@render copyable(source, 'Copy link')}
 					</div>
 				</li>
 				<li class="card ios-step">
 					<span class="ios-num">3</span>
 					<div class="ios-body">
-						<strong>Tap Install &amp; enable Developer Mode</strong>
-						<span>If prompted, open <em>Settings → Privacy &amp; Security → Developer Mode</em> and restart.</span>
+						<span class="ios-dev">On your iPhone</span>
+						<strong>Install &amp; turn on Developer Mode</strong>
+						<span>Tap <em>Hive → Install</em> in SideStore. If iOS asks, open <em>iPhone Settings → Privacy &amp; Security → Developer Mode</em>, turn it on, and restart your iPhone.</span>
 					</div>
 				</li>
 			</ol>
 			<div class="ios-foot">
-				<a class="option-go" href={builds + ipa} download>Download {ipa} <span aria-hidden="true">↓</span></a>
 				<button type="button" class="show-all" onclick={() => (view = 'all')}>Show all downloads</button>
 			</div>
 		{:else}
@@ -293,6 +294,7 @@
 	.ios-step { display: flex; align-items: flex-start; gap: 0.85rem; padding: 0.95rem 1.1rem; }
 	.ios-num { flex: none; width: 1.7rem; height: 1.7rem; display: grid; place-items: center; border-radius: 999px; background: var(--accent-surface); border: 1px solid var(--accent-border); font-family: var(--font-sans); font-size: 0.85rem; font-weight: 800; color: var(--accent); }
 	.ios-body { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; flex: 1; font-size: 0.96rem; line-height: 1.45; color: var(--muted); }
+	.ios-dev { font-family: var(--font-sans); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
 	.ios-body strong { font-family: var(--font-sans); font-size: 1.05rem; font-weight: 800; color: var(--fg); }
 	.ios-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; margin-top: 1rem; }
 	.ios-foot .option-go, .ios-foot .show-all { margin: 0; }
