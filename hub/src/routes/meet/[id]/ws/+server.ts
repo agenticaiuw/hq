@@ -1,5 +1,5 @@
 import { error, json } from '@sveltejs/kit';
-import { loadMeetAccess } from '$lib/server/meet-studio';
+import { canManageMeetStudio, loadMeetAccess, meetJoinWindow } from '$lib/server/meet-studio';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ params, request, url, locals: { env, viewer } }) => {
@@ -15,10 +15,15 @@ export const GET: RequestHandler = async ({ params, request, url, locals: { env,
 	if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
 		const origin = request.headers.get('origin');
 		if (origin && origin !== url.origin) return new Response('Cross-origin WebSocket refused.', { status: 403 });
+		const win = meetJoinWindow(m, env.TIMEZONE || 'America/Chicago');
+		if (!canManageMeetStudio(viewer ?? null, m) && !win.isOpen) {
+			return json({ error: 'Room opens 5 minutes before the meeting starts.', opensAtMs: win.opensAtMs }, { status: 403 });
+		}
 		const doUrl = new URL(url.toString());
 		doUrl.pathname = `/meeting-${m.id}/ws`;
 		const headers = new Headers(request.headers);
-		const guestName = (url.searchParams.get('name') ?? '').trim().slice(0, 60) || 'Guest';
+		const guestName = (url.searchParams.get('name') ?? '').trim().slice(0, 60);
+		if (isGuest && guestName.length < 2) return json({ error: 'Please enter your name before joining.' }, { status: 400 });
 		headers.set('x-member-id', isGuest ? '0' : String(viewer!.id));
 		headers.set('x-member-name', isGuest ? guestName : viewer!.name);
 		headers.set('x-meeting-id', String(m.id));

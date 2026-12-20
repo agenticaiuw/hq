@@ -11,6 +11,17 @@ import {
 } from '$lib/server/meet-studio';
 import type { RequestHandler } from './$types';
 
+async function notifyDeckReload(env: App.Locals['env'], meetingId: number) {
+	if (!env.MEETING_ROOMS) return;
+	await env.MEETING_ROOMS.get(env.MEETING_ROOMS.idFromName(`meeting-${meetingId}`))
+		.fetch(`https://meeting-room/meeting-${meetingId}/live-state`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ deckReload: true })
+		})
+		.catch(() => {});
+}
+
 export const GET: RequestHandler = async ({ params, url, locals: { env, viewer } }) => {
 	const access = await loadMeetAccess(env, viewer ?? null, params.id, url.searchParams.get('k'));
 	if (!access) error(404, 'Not found');
@@ -18,21 +29,27 @@ export const GET: RequestHandler = async ({ params, url, locals: { env, viewer }
 	return json({ slides }, { headers: { 'cache-control': 'no-store' } });
 };
 
-export const POST: RequestHandler = async ({ params, request, locals: { env, viewer } }) => {
-	if (!viewer) error(401, 'Sign in required');
-	const access = await loadMeetAccess(env, viewer, params.id, null);
+export const POST: RequestHandler = async ({ params, request, url, locals: { env, viewer } }) => {
+	const access = await loadMeetAccess(env, viewer ?? null, params.id, url.searchParams.get('k'));
 	if (!access) error(404, 'Not found');
-	if (!canManageMeetStudio(viewer, access.meeting)) error(403, 'Only meeting hosts, leads, or execs can manage slides.');
+	const canManage = canManageMeetStudio(viewer ?? null, access.meeting);
 	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
 	const action = typeof body?.action === 'string' ? body.action : 'create';
+	const canContribute = canManage || access.meeting.kind === 'event' || !!viewer;
+	if ((action === 'create' || action === 'fetch_article') && !canContribute) {
+		error(403, 'Not allowed to add slides.');
+	}
+	if ((action === 'update' || action === 'reorder' || action === 'delete') && !canManage) {
+		error(403, 'Only meeting hosts, leads, or execs can edit or remove slides.');
+	}
 	try {
 		if (action === 'fetch_article') {
 			const snap = await fetchArticleSnapshot(String(body?.url ?? ''));
 			return json({ ok: true, article: snap });
 		}
 		if (action === 'create') {
-			const slide = await createSlide(env.DB, access.meeting.id, viewer.id, {
-				kind: typeof body?.kind === 'string' ? body.kind : 'title',
+			const slide = await createSlide(env.DB, access.meeting.id, viewer?.id ?? null, {
+				kind: typeof body?.kind === 'string' ? body.kind : 'article',
 				title: typeof body?.title === 'string' ? body.title : '',
 				subtitle: typeof body?.subtitle === 'string' ? body.subtitle : '',
 				body_html: typeof body?.body_html === 'string' ? body.body_html : '',
@@ -44,6 +61,7 @@ export const POST: RequestHandler = async ({ params, request, locals: { env, vie
 				meta: body?.meta && typeof body.meta === 'object' ? (body.meta as Record<string, unknown>) : undefined
 			});
 			const slides = await listSlides(env.DB, access.meeting.id);
+			await notifyDeckReload(env, access.meeting.id);
 			return json({ ok: true, slide, slides });
 		}
 		if (action === 'update') {
@@ -62,18 +80,21 @@ export const POST: RequestHandler = async ({ params, request, locals: { env, vie
 			});
 			if (!slide) return json({ error: 'Slide not found' }, { status: 404 });
 			const slides = await listSlides(env.DB, access.meeting.id);
+			await notifyDeckReload(env, access.meeting.id);
 			return json({ ok: true, slide, slides });
 		}
 		if (action === 'reorder') {
 			const order = Array.isArray(body?.order) ? body.order.map(String) : [];
 			await reorderSlides(env.DB, access.meeting.id, order);
 			const slides = await listSlides(env.DB, access.meeting.id);
+			await notifyDeckReload(env, access.meeting.id);
 			return json({ ok: true, slides });
 		}
 		if (action === 'delete') {
 			const ok = await deleteSlide(env, access.meeting.id, String(body?.id ?? ''));
 			if (!ok) return json({ error: 'Slide not found' }, { status: 404 });
 			const slides = await listSlides(env.DB, access.meeting.id);
+			await notifyDeckReload(env, access.meeting.id);
 			return json({ ok: true, slides });
 		}
 		return json({ error: 'Unknown action' }, { status: 400 });

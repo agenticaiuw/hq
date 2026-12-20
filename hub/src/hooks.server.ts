@@ -3,7 +3,7 @@ import { badgerDiscordMember, bearerViewer, sessionViewer } from '$lib/server/au
 import { loadViewer } from '$lib/server/db';
 import { recordEdit } from '$lib/server/history';
 import { isLinkPreviewBot, renderOgHtml } from '$lib/server/files';
-import { verifyMeetGuestToken } from '$lib/server/meet-studio';
+import { isPublicMeetAccess } from '$lib/server/meet-studio';
 import { rebuildWebsiteQuietly } from '$lib/server/website';
 
 /** Pages and endpoints anyone can reach: sign-in, the iPhone app's API, MCP (bearer-auth), CLI download, public meeting forms, the team sign-up form, the website's text and newsletter signup, Badger's (signed with its token), signed share preview links, and iOS profiled's signed UDID enrollment callback. */
@@ -108,7 +108,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 		}
 		if (!viewer) {
 			const meetMatch = /^\/meet\/(\d+)(\/|$)/.exec(url.pathname);
-			const validMeetGuest = meetMatch ? await verifyMeetGuestToken(event.locals.env, Number(meetMatch[1]), url.searchParams.get('k')) : false;
+			const validMeetGuest = meetMatch ? await isPublicMeetAccess(event.locals.env, Number(meetMatch[1]), url.searchParams.get('k')) : false;
 			if (!validMeetGuest) {
 				if (hasBearer) return new Response('Unauthorized.', { status: 401 });
 				if (request.method === 'GET' && isLinkPreviewBot(request.headers.get('User-Agent'))) {

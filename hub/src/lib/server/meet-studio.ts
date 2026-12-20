@@ -1,5 +1,6 @@
 import { all, first, meetingById, run } from './db.ts';
 import { hmac, timingSafeEqualStr } from './auth.ts';
+import { clubTime, isDate, isTime } from '../dates.ts';
 import { canEditMeeting } from '../perm.ts';
 import {
 	sanitizeArticleHtml,
@@ -29,6 +30,23 @@ const ALLOWED_MEDIA_EXT: Record<string, string> = {
 	'image/gif': 'gif'
 };
 
+
+export const MEET_OPEN_MINS_BEFORE = 5;
+
+export function meetJoinWindow(
+	m: Pick<MeetingRow, 'date' | 'time'>,
+	timeZone: string,
+	now = Date.now(),
+	openMinsBefore = MEET_OPEN_MINS_BEFORE
+): { startAtMs: number; opensAtMs: number; openMinsBefore: number; isOpen: boolean } {
+	if (!isDate(m.date) || !isTime(m.time)) {
+		return { startAtMs: 0, opensAtMs: 0, openMinsBefore, isOpen: true };
+	}
+	const startAtMs = clubTime(m.date, m.time, timeZone || 'America/Chicago');
+	const opensAtMs = startAtMs - Math.max(0, openMinsBefore) * 60_000;
+	return { startAtMs, opensAtMs, openMinsBefore, isOpen: now >= opensAtMs };
+}
+
 export const canManageMeetStudio = (v: Viewer | null, m: MeetingRow) => !!v && (canEditMeeting(v, m) || v.id === m.host_id || v.id === m.cohost_id);
 
 /** HMAC-signed guest join token for sharing open club meetings (e.g. Sunday open calls on Discord). */
@@ -40,6 +58,15 @@ export async function verifyMeetGuestToken(env: Pick<Env, 'APP_SECRET'>, meeting
 	if (!token || !Number.isInteger(meetingId) || meetingId <= 0) return false;
 	const expected = await meetGuestToken(env, meetingId);
 	return timingSafeEqualStr(token.trim(), expected);
+}
+
+
+/** True if an unauthenticated visitor can reach `/meet/<id>` (either a signed guest token or an open club event). */
+export async function isPublicMeetAccess(env: Env, meetingId: number, token: string | null | undefined): Promise<boolean> {
+	if (!Number.isInteger(meetingId) || meetingId <= 0) return false;
+	if (await verifyMeetGuestToken(env, meetingId, token)) return true;
+	const m = await first<{ kind: string }>(env.DB, 'SELECT kind FROM meetings WHERE id = ?', meetingId);
+	return m?.kind === 'event';
 }
 
 /** Loads a meeting for either an authenticated member (normal visibility) or a verified guest link. */
@@ -63,9 +90,10 @@ export async function loadMeetAccess(env: Env, viewer: Viewer | null, rawId: str
 		if (await verifyMeetGuestToken(env, mid, guestToken)) return { meeting: m, isGuest: false };
 		return null;
 	}
-	if (!(await verifyMeetGuestToken(env, mid, guestToken))) return null;
 	const m = await meetingById(env.DB, mid);
-	return m ? { meeting: m, isGuest: true } : null;
+	if (!m) return null;
+	if (m.kind === 'event' || (await verifyMeetGuestToken(env, mid, guestToken))) return { meeting: m, isGuest: true };
+	return null;
 }
 
 export async function listSlides(db: D1Database, meetingId: number): Promise<MeetingSlide[]> {
@@ -560,9 +588,14 @@ export async function deleteRecordingSession(env: Pick<Env, 'DB' | 'FILES'>, mee
 export async function buildRecordingManifest(db: D1Database, meeting: MeetingRow, sessionId: string, origin: string) {
 	const session = await first<Omit<RecordingSession, 'tracks'>>(db, 'SELECT * FROM meeting_recording_sessions WHERE id = ? AND meeting_id = ?', sessionId, meeting.id);
 	if (!session) return null;
-	const [tracks, slides] = await Promise.all([
+	const [tracks, slides, rounds] = await Promise.all([
 		all<RecordingTrack>(db, 'SELECT * FROM meeting_recording_tracks WHERE session_id = ? ORDER BY kind, created_at', sessionId),
-		listSlides(db, meeting.id)
+		listSlides(db, meeting.id),
+		all<{ id: number; kind: string; prompt: string; revealed: number; closed: number; created_at: string }>(
+			db,
+			'SELECT id, kind, prompt, revealed, closed, created_at FROM meeting_rounds WHERE meeting_id = ? ORDER BY id ASC',
+			meeting.id
+		).catch(() => [])
 	]);
 	let timeline: RecordingTimelineEvent[] = [];
 	try { timeline = JSON.parse(session.timeline_json); } catch {}
@@ -572,6 +605,8 @@ export async function buildRecordingManifest(db: D1Database, meeting: MeetingRow
 		sessionId: session.id,
 		meetingId: meeting.id,
 		meetingTitle: meeting.title,
+		agenda: meeting.agenda || '',
+		rounds,
 		title: session.title,
 		status: session.status,
 		startedBy: session.starter_name,

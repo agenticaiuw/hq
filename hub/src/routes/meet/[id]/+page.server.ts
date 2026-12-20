@@ -4,9 +4,10 @@ import {
 	listRecordingSessions,
 	listSlides,
 	loadMeetAccess,
-	meetGuestToken
+	meetGuestToken,
+	meetJoinWindow
 } from '$lib/server/meet-studio';
-import { EMPTY_DECK_STATE, EMPTY_RECORDING_STATE, type CallPeerSummary, type DeckSyncState, type RecordingSyncState } from '$lib/meet';
+import { EMPTY_DECK_STATE, EMPTY_RECORDING_STATE, type CallPeerSummary, type DeckSyncState, type MeetPoll, type RecordingSyncState } from '$lib/meet';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ params, url, locals: { env, viewer } }) => {
@@ -15,8 +16,11 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer 
 	if (!access) error(404, 'Meeting not found');
 	const { meeting: m, isGuest } = access;
 	const canManage = canManageMeetStudio(viewer ?? null, m);
+	const serverNowMs = Date.now();
+	const timeZone = env.TIMEZONE || 'America/Chicago';
+	const joinWindow = meetJoinWindow(m, timeZone, serverNowMs);
 
-	type PresenceResp = { count: number; peers: CallPeerSummary[]; deck?: DeckSyncState; recording?: RecordingSyncState };
+	type PresenceResp = { count: number; peers: CallPeerSummary[]; deck?: DeckSyncState; recording?: RecordingSyncState; agenda?: string | null; polls?: MeetPoll[] };
 	const emptyPresence: PresenceResp = { count: 0, peers: [] };
 	const [slides, recordings, inviteToken, presence] = await Promise.all([
 		listSlides(env.DB, m.id),
@@ -45,11 +49,19 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer 
 		isGuest,
 		guestToken: isGuest ? (guestToken ?? '') : '',
 		canManage,
+		canAddSlides: canManage || m.kind === 'event' || !!viewer,
 		inviteToken,
 		slides,
 		recordings,
 		initialPeers: presence.peers ?? [],
 		initialDeck: presence.deck ?? { ...EMPTY_DECK_STATE },
-		initialRecording: presence.recording ?? { ...EMPTY_RECORDING_STATE }
+		initialRecording: presence.recording ?? { ...EMPTY_RECORDING_STATE },
+		initialAgenda: typeof presence.agenda === 'string' ? presence.agenda : (m.agenda || ''),
+		initialPolls: Array.isArray(presence.polls) ? presence.polls : [],
+		opensAtMs: joinWindow.opensAtMs,
+		startAtMs: joinWindow.startAtMs,
+		openMinsBefore: joinWindow.openMinsBefore,
+		serverNowMs,
+		timeZone
 	};
 };

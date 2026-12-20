@@ -95,7 +95,7 @@ test('MeetingRoom relays welcome, peer-joined, offer/answer/ice, state, presence
 		// Peer 1 should have been notified that Peer 2 joined.
 		assert.equal((ws1.sent[1] as any).type, 'peer-joined');
 		assert.equal((ws1.sent[1] as any).peer.peerId, id2);
-		assert.equal((ws1.sent[1] as any).peer.mic, false);
+		assert.equal((ws1.sent[1] as any).peer.mic, true);
 
 		// Presence endpoint reports both participants.
 		const presRes = await room.fetch(new Request('https://hub/meeting-1/presence'));

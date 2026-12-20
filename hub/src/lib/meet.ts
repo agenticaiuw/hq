@@ -34,6 +34,30 @@ export type RecordingSyncState = {
 	peerId: string | null;
 };
 
+
+export type MeetPollKind = 'vote' | 'poll' | 'question';
+
+export type MeetPollResponse = {
+	voterKey: string;
+	name: string;
+	choice: string;
+	text?: string;
+	upvotes?: string[];
+	updatedAt: string;
+};
+
+export type MeetPoll = {
+	id: string;
+	d1RoundId?: number | null;
+	kind: MeetPollKind;
+	prompt: string;
+	options: string[];
+	status: 'open' | 'revealed' | 'closed';
+	createdBy: string;
+	createdAt: string;
+	responses: Record<string, MeetPollResponse>;
+};
+
 export type ChatMsg = {
 	id: string;
 	peerId: string;
@@ -68,6 +92,7 @@ export type SlideMeta = {
 	author?: string;
 	publishedAt?: string;
 	layout?: 'center' | 'split';
+	xUrls?: string[];
 };
 
 export type RecordingTrackKind = 'camera' | 'presentation' | 'mix_audio' | 'composite';
@@ -94,7 +119,7 @@ export type RecordingTrack = {
 
 export type RecordingTimelineEvent = {
 	tMs: number;
-	type: 'speaker' | 'slide' | 'scroll' | 'video' | 'screen' | 'peer';
+	type: 'speaker' | 'slide' | 'scroll' | 'video' | 'screen' | 'peer' | 'agenda' | 'poll';
 	peerId?: string;
 	memberId?: number;
 	name?: string;
@@ -108,6 +133,11 @@ export type RecordingTimelineEvent = {
 	videoTime?: number;
 	mic?: boolean;
 	cam?: boolean;
+	agenda?: string;
+	pollId?: string;
+	prompt?: string;
+	status?: string;
+	summary?: string;
 };
 
 export type RecordingSession = {
@@ -210,11 +240,31 @@ export function vimeoEmbedUrl(raw: string): string | null {
 	}
 }
 
+
+export function xTweetId(raw: string): string | null {
+	try {
+		const u = new URL(raw.trim());
+		if (!/^(www\.|mobile\.)?(x|twitter)\.com$/i.test(u.hostname)) return null;
+		const m = /\/status(?:es)?\/(\d{5,25})/i.exec(u.pathname);
+		return m ? m[1] : null;
+	} catch {
+		return null;
+	}
+}
+
+export function xEmbedUrl(raw: string): string | null {
+	const id = xTweetId(raw);
+	if (!id) return null;
+	return `https://platform.twitter.com/embed/Tweet.html?id=${id}&theme=dark&dnt=true`;
+}
+
 export function safeEmbedUrl(raw: string): string | null {
 	const yt = youtubeEmbedUrl(raw);
 	if (yt) return yt;
 	const vm = vimeoEmbedUrl(raw);
 	if (vm) return vm;
+	const tw = xEmbedUrl(raw);
+	if (tw) return tw;
 	try {
 		const u = new URL(raw.trim());
 		if (u.protocol !== 'https:') return null;

@@ -2,11 +2,11 @@ import { error, json } from '@sveltejs/kit';
 import { canManageMeetStudio, loadMeetAccess, saveSlideMedia } from '$lib/server/meet-studio';
 import type { RequestHandler } from './$types';
 
-export const POST: RequestHandler = async ({ params, request, locals: { env, viewer } }) => {
-	if (!viewer) error(401, 'Sign in required');
-	const access = await loadMeetAccess(env, viewer, params.id, null);
+export const POST: RequestHandler = async ({ params, request, url, locals: { env, viewer } }) => {
+	const access = await loadMeetAccess(env, viewer ?? null, params.id, url.searchParams.get('k'));
 	if (!access) error(404, 'Not found');
-	if (!canManageMeetStudio(viewer, access.meeting)) error(403, 'Only hosts, leads, or execs can upload slide media.');
+	const canContribute = canManageMeetStudio(viewer ?? null, access.meeting) || access.meeting.kind === 'event' || !!viewer;
+	if (!canContribute) error(403, 'Not allowed to upload slide media.');
 	const fd = await request.formData().catch(() => null);
 	const file = fd?.get('file');
 	if (!(file instanceof File)) return json({ error: 'Missing file' }, { status: 400 });

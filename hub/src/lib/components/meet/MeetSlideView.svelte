@@ -3,6 +3,8 @@
 		meetMediaUrl,
 		parseSlideMeta,
 		safeEmbedUrl,
+		xEmbedUrl,
+		xTweetId,
 		sanitizeArticleHtml,
 		type DeckSyncState,
 		type MeetingSlide
@@ -39,6 +41,62 @@
 	const mediaSrc = $derived(meetMediaUrl(meetingId, slide.media_key, guestToken));
 	const posterSrc = $derived(meetMediaUrl(meetingId, slide.poster_key, guestToken));
 	const embedSrc = $derived(slide.kind === 'embed' ? safeEmbedUrl(slide.source_url) : slide.kind === 'video' && !mediaSrc ? safeEmbedUrl(slide.source_url) : null);
+	const soloTweetId = $derived(xTweetId(slide.source_url));
+	const xEmbeds = $derived((meta.xUrls ?? []).map((u) => ({ url: u, id: xTweetId(u) })).filter((x): x is { url: string; id: string } => !!x.id));
+
+	let twttrReady: Promise<any> | null = null;
+	function loadTwttr(): Promise<any> {
+		if (typeof window === 'undefined') return Promise.resolve(null);
+		const w = window as any;
+		if (w.twttr?.widgets?.createTweet) return Promise.resolve(w.twttr);
+		if (!twttrReady) {
+			twttrReady = new Promise((resolve) => {
+				const existing = document.querySelector('script[src*="platform.twitter.com/widgets.js"]');
+				const done = () => resolve((window as any).twttr ?? null);
+				if (existing) {
+					const iv = setInterval(() => { if ((window as any).twttr?.widgets?.createTweet) { clearInterval(iv); done(); } }, 80);
+					setTimeout(() => { clearInterval(iv); done(); }, 6000);
+					return;
+				}
+				const sc = document.createElement('script');
+				sc.src = 'https://platform.twitter.com/widgets.js';
+				sc.async = true;
+				sc.onload = () => {
+					const iv = setInterval(() => { if ((window as any).twttr?.widgets?.createTweet) { clearInterval(iv); done(); } }, 60);
+					setTimeout(() => { clearInterval(iv); done(); }, 6000);
+				};
+				sc.onerror = () => resolve(null);
+				document.head.appendChild(sc);
+			});
+		}
+		return twttrReady;
+	}
+
+	function renderTweet(node: HTMLElement, tweetId: string) {
+		let destroyed = false;
+		async function mount(id: string) {
+			node.innerHTML = '<div class="x-loading">Loading X post…</div>';
+			const twttr = await loadTwttr();
+			if (destroyed) return;
+			node.innerHTML = '';
+			if (twttr?.widgets?.createTweet) {
+				await twttr.widgets.createTweet(id, node, { theme: 'dark', dnt: true, align: 'center', width: 550, conversation: 'none' });
+			} else {
+				const ifr = document.createElement('iframe');
+				ifr.className = 'x-iframe';
+				ifr.src = `https://platform.twitter.com/embed/Tweet.html?id=${id}&theme=dark&dnt=true`;
+				ifr.title = 'X post';
+				ifr.allow = 'fullscreen; autoplay; clipboard-write; encrypted-media; picture-in-picture';
+				node.appendChild(ifr);
+			}
+		}
+		void mount(tweetId);
+		return {
+			update(nextId: string) { if (nextId !== tweetId) { tweetId = nextId; void mount(nextId); } },
+			destroy() { destroyed = true; node.innerHTML = ''; }
+		};
+	}
+
 
 	const safeBody = $derived.by(() => {
 		let html = sanitizeArticleHtml(slide.body_html || '');
@@ -194,51 +252,53 @@
 				{:else}
 					<div class="slide-empty">No video attached.</div>
 				{/if}
-			</div>
-			<div class="video-meta-bar">
-				<div class="video-meta-head">
-					<h3>{slide.title}</h3>
-					{#if slide.source_url}<a class="article-ext" href={slide.source_url} target="_blank" rel="noopener noreferrer">Source ↗</a>{/if}
-				</div>
-				{#if slide.subtitle}<p class="video-sub">{slide.subtitle}</p>{/if}
+				{#if slide.source_url}
+					<a class="source-corner" href={slide.source_url} target="_blank" rel="noopener noreferrer">{slide.source_label || 'Source'} ↗</a>
+				{/if}
 			</div>
 		</div>
 
 	{:else if slide.kind === 'image'}
-		<div class="image-slide">
+		<div class="image-slide" class:has-x={xEmbeds.length > 0}>
 			<div class="image-canvas">
 				{#if mediaSrc}
 					<img src={mediaSrc} alt={slide.title} />
 				{:else}
 					<div class="slide-empty">No image attached.</div>
 				{/if}
+				{#if slide.source_url}
+					<a class="source-corner" href={slide.source_url} target="_blank" rel="noopener noreferrer">{slide.source_label || 'Source'} ↗</a>
+				{/if}
 			</div>
-			{#if slide.title || slide.subtitle || meta.bullets?.length}
-				<div class="image-caption-bar">
-					<div>
-						<h3>{slide.title}</h3>
-						{#if slide.subtitle}<p class="video-sub">{slide.subtitle}</p>{/if}
-					</div>
-					{#if meta.bullets?.length}
-						<ul class="video-points">
-							{#each meta.bullets as b}<li>{b}</li>{/each}
-						</ul>
-					{/if}
+			{#if xEmbeds.length}
+				<div class="x-feed-pane">
+					{#each xEmbeds as x (x.id)}
+						<div class="x-tweet-mount" use:renderTweet={x.id}></div>
+					{/each}
 				</div>
 			{/if}
 		</div>
 
 	{:else if slide.kind === 'embed'}
-		<div class="embed-slide">
+		<div class="embed-slide" class:is-x={!!soloTweetId}>
 			{#if embedSrc}
-				<iframe
-					class="slide-iframe"
-					src={embedSrc}
-					title={slide.title || 'Embedded content'}
-					sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
-					allow="fullscreen; autoplay; clipboard-write"
-					allowfullscreen
-				></iframe>
+				{#if soloTweetId}
+					<div class="x-solo-wrap">
+						<div class="x-tweet-mount" use:renderTweet={soloTweetId}></div>
+					</div>
+				{:else}
+					<iframe
+						class="slide-iframe"
+						src={embedSrc}
+						title={slide.title || 'Embedded content'}
+						sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
+						allow="fullscreen; autoplay; clipboard-write"
+						allowfullscreen
+					></iframe>
+				{/if}
+				{#if slide.source_url}
+					<a class="source-corner" href={slide.source_url} target="_blank" rel="noopener noreferrer">{slide.source_label || 'Source'} ↗</a>
+				{/if}
 			{:else}
 				<div class="slide-empty">Invalid embed URL.</div>
 			{/if}
@@ -627,5 +687,75 @@
 		.article-scroll { padding: 16px 16px 32px; }
 		.article-date { display: none; }
 		.article-source-row { padding: 9px 14px; gap: 8px; }
+	}
+
+	.video-player-box, .image-canvas { position: relative; }
+	.source-corner {
+		position: absolute;
+		top: 12px;
+		right: 12px;
+		z-index: 4;
+		background: rgba(12, 11, 10, 0.72);
+		backdrop-filter: blur(8px);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		color: #e4e4e7;
+		text-decoration: none;
+		font: 500 0.76rem/1 var(--sans);
+		padding: 6px 10px;
+		border-radius: 999px;
+	}
+	.source-corner:hover { background: rgba(20, 18, 16, 0.92); color: #fff; }
+
+	.image-slide.has-x {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(320px, 520px);
+		gap: 0;
+		height: 100%;
+		min-height: 0;
+	}
+	.x-feed-pane {
+		height: 100%;
+		min-height: 0;
+		overflow-y: auto;
+		background: #0d0c0b;
+		border-left: 1px solid var(--line);
+		padding: 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+		align-items: center;
+	}
+	.x-tweet-mount { width: 100%; max-width: 550px; flex: 0 0 auto; }
+	.x-tweet-mount :global(.twitter-tweet) { width: 100% !important; max-width: 550px !important; margin: 0 auto !important; }
+	.x-tweet-mount :global(iframe) { width: 100% !important; min-height: 420px; }
+	.x-tweet-mount :global(.x-loading) { padding: 24px; text-align: center; color: var(--muted); font-size: 0.85rem; }
+	.x-iframe {
+		width: 100%;
+		height: 540px;
+		border: 0;
+		display: block;
+		background: transparent;
+	}
+	.embed-slide { position: relative; }
+	.embed-slide.is-x {
+		display: flex;
+		align-items: flex-start;
+		justify-content: center;
+		overflow-y: auto;
+		padding: 20px;
+		background: #0d0c0b;
+	}
+	.x-solo-wrap {
+		width: min(560px, 100%);
+		min-height: 620px;
+	}
+	.x-iframe.is-solo {
+		height: min(760px, calc(100vh - 150px));
+		min-height: 560px;
+		border-radius: 12px;
+	}
+	@media (max-width: 960px) {
+		.image-slide.has-x { grid-template-columns: 1fr; grid-template-rows: minmax(0, 0.8fr) minmax(0, 1.2fr); }
+		.x-feed-pane { border-left: 0; border-top: 1px solid var(--line); }
 	}
 </style>

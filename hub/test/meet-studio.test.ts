@@ -1,3 +1,4 @@
+import { safeEmbedUrl, xEmbedUrl } from '../src/lib/meet.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -19,7 +20,8 @@ import {
 	streamR2Object,
 	uploadRecordingTrackPart,
 	uploadRecordingTrackSingle,
-	verifyMeetGuestToken
+	verifyMeetGuestToken,
+	meetJoinWindow
 } from '../src/lib/server/meet-studio.ts';
 import { sanitizeArticleHtml } from '../src/lib/meet.ts';
 import type { Env, MeetingRow, Viewer } from '../src/lib/types.ts';
@@ -314,4 +316,33 @@ test('MeetingRoom syncs slides, article scroll, video playback, recording state,
 		(globalThis as any).WebSocketPair = origPair;
 		(globalThis as any).Response = origResp;
 	}
+});
+
+test('meetJoinWindow enforces 5-minute pre-start join gate in club timezone', () => {
+	const m = { date: '2026-12-20', time: '13:30' };
+	// 13:24:59 CST = 19:24:59 UTC -> locked
+	const locked = meetJoinWindow(m, 'America/Chicago', Date.parse('2026-12-20T19:24:59Z'));
+	assert.equal(locked.isOpen, false);
+	assert.equal(locked.opensAtMs, Date.parse('2026-12-20T19:25:00Z'));
+	assert.equal(locked.startAtMs, Date.parse('2026-12-20T19:30:00Z'));
+
+	// 13:25:00 CST = 19:25:00 UTC -> open
+	const open = meetJoinWindow(m, 'America/Chicago', Date.parse('2026-12-20T19:25:00Z'));
+	assert.equal(open.isOpen, true);
+
+	// Unscheduled meeting -> always open
+	const adhoc = meetJoinWindow({ date: '2026-12-20', time: '' }, 'America/Chicago', Date.parse('2026-12-20T18:00:00Z'));
+	assert.equal(adhoc.isOpen, true);
+});
+
+test('xEmbedUrl converts X/Twitter post URLs to dark interactive embeds', () => {
+	assert.equal(
+		xEmbedUrl('https://x.com/NVIDIAAI/status/2134458337437864235?s=20'),
+		'https://platform.twitter.com/embed/Tweet.html?id=2134458337437864235&theme=dark&dnt=true'
+	);
+	assert.equal(
+		safeEmbedUrl('https://x.com/OpenAIDevs/status/2133972228052074998'),
+		'https://platform.twitter.com/embed/Tweet.html?id=2133972228052074998&theme=dark&dnt=true'
+	);
+	assert.equal(xEmbedUrl('https://example.com/not-a-tweet'), null);
 });

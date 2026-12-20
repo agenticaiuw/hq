@@ -11,6 +11,7 @@
 		type ChatMsg,
 		type DeckSyncState,
 		type MeetingSlide,
+		type MeetPoll,
 		type RecordingSession,
 		type RecordingSyncState,
 		type RecordingTimelineEvent
@@ -56,12 +57,18 @@
 	let followSync = $state(true);
 	let pinnedPeerId = $state<string | null>(null);
 	let nowClock = $state('');
+	let clockOffsetMs = 0;
+	let nowMs = $state(Date.now());
 
 	let slides = $state<MeetingSlide[]>([]);
 	let recordings = $state<RecordingSession[]>([]);
 	let deck = $state<DeckSyncState>({ ...EMPTY_DECK_STATE });
 	let recording = $state<RecordingSyncState>({ ...EMPTY_RECORDING_STATE });
 	let chat = $state<ChatMsg[]>([]);
+	let agenda = $state('');
+	let polls = $state<MeetPoll[]>([]);
+	let hasRequiredMedia = $state(false);
+	let lobbyDrawer = $state<DrawerTab | null>(null);
 	let initialPeers = $state<CallPeerSummary[]>([]);
 	let remotes = $state<RemotePeer[]>([]);
 
@@ -105,6 +112,36 @@
 	const totalCount = $derived(stage === 'live' ? remotes.length + 1 : initialPeers.length);
 	const currentSlide = $derived(slides.length ? slides[Math.min(Math.max(0, deck.slideIndex), slides.length - 1)] : null);
 	const isPresenter = $derived(!!myPeerId && deck.presenterPeerId === myPeerId);
+	const joinLocked = $derived(!data.canManage && data.opensAtMs > 0 && nowMs < data.opensAtMs);
+	const hostEarly = $derived(data.canManage && data.opensAtMs > 0 && nowMs < data.opensAtMs);
+	const needsName = $derived(data.isGuest && guestName.trim().length < 2);
+	const myVoterKey = $derived(data.viewer ? `m:${data.viewer.id}` : `g:${myPeerId || displayName}`);
+	const openPoll = $derived(polls.find((p) => p.status === 'open') ?? null);
+	const openPollUnanswered = $derived(openPoll && !openPoll.responses?.[myVoterKey] ? openPoll : null);
+
+	function formatCountdown(ms: number): string {
+		const sec = Math.max(0, Math.ceil(ms / 1000));
+		const d = Math.floor(sec / 86400);
+		const h = Math.floor((sec % 86400) / 3600);
+		const m = Math.floor((sec % 3600) / 60);
+		const s = sec % 60;
+		if (d > 0) return `${d}d ${h}h`;
+		if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+		return `${m}m ${String(s).padStart(2, '0')}s`;
+	}
+
+	function formatOpenTime(ms: number, tz: string): string {
+		try {
+			return new Intl.DateTimeFormat('en-US', {
+				hour: 'numeric',
+				minute: '2-digit',
+				timeZone: tz || 'America/Chicago',
+				timeZoneName: 'short'
+			}).format(new Date(ms));
+		} catch {
+			return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+		}
+	}
 
 	const allTiles = $derived<TileData[]>([
 		{
@@ -142,6 +179,8 @@
 			deck = { ...EMPTY_DECK_STATE, ...(data.initialDeck ?? {}) };
 			recording = { ...EMPTY_RECORDING_STATE, ...(data.initialRecording ?? {}) };
 			initialPeers = data.initialPeers ?? [];
+			agenda = data.initialAgenda ?? '';
+			polls = data.initialPolls ?? [];
 		}
 	});
 
@@ -154,9 +193,14 @@
 	}
 
 	const syncTracks = () => {
-		if (!cameraStream) return;
-		cameraStream.getAudioTracks().forEach((t) => (t.enabled = micOn));
-		cameraStream.getVideoTracks().forEach((t) => (t.enabled = camOn));
+		micOn = true;
+		camOn = true;
+		if (!cameraStream) { hasRequiredMedia = false; return; }
+		const aLive = cameraStream.getAudioTracks().filter((t) => t.readyState === 'live');
+		const vLive = cameraStream.getVideoTracks().filter((t) => t.readyState === 'live');
+		aLive.forEach((t) => (t.enabled = true));
+		vLive.forEach((t) => (t.enabled = true));
+		hasRequiredMedia = aLive.length > 0 && vLive.length > 0;
 	};
 	const sendWs = (payload: unknown) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(payload));
 	const broadcastState = () => sendWs({ type: 'state', mic: micOn, cam: camOn, screen: screenOn, hand: handRaised });
@@ -181,8 +225,8 @@
 		mediaError = '';
 		if (cameraStream && !audioId && !videoId) return;
 		if (!navigator.mediaDevices?.getUserMedia) {
-			camOn = micOn = false;
-			mediaError = 'Camera/mic unavailable — listen-only mode.';
+			hasRequiredMedia = false;
+			mediaError = 'Camera and microphone are required to join.';
 			return;
 		}
 		if (cameraStream && (audioId || videoId)) {
@@ -201,18 +245,10 @@
 			syncTracks();
 			await enumerateDevices();
 		} catch {
-			try {
-				cameraStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint, video: false });
-				camOn = false;
-				localStream = screenOn && screenStream ? screenStream : cameraStream;
-				syncTracks();
-				await enumerateDevices();
-				mediaError = 'Camera unavailable — audio only.';
-			} catch {
-				camOn = micOn = false;
-				localStream = null;
-				mediaError = 'Mic & camera unavailable — joining listen-only.';
-			}
+			cameraStream = null;
+			localStream = null;
+			hasRequiredMedia = false;
+			mediaError = 'Camera and microphone are required to join.';
 		}
 	}
 
@@ -384,9 +420,15 @@
 	}
 
 	async function joinCall(autoPresent = false) {
+		if (joinLocked || needsName) return;
+		await startPreview(selectedAudioId || undefined, selectedVideoId || undefined);
+		if (!hasRequiredMedia) {
+			mediaError = 'Enable camera and microphone to join.';
+			return;
+		}
+		lobbyDrawer = null;
 		stage = 'connecting';
 		statusNote = 'Connecting…';
-		await startPreview(selectedAudioId || undefined, selectedVideoId || undefined);
 		attachSpeakingMonitor('local', cameraStream);
 		startSpeakingLoop();
 
@@ -409,6 +451,8 @@
 				if (msg.deck) deck = { ...EMPTY_DECK_STATE, ...msg.deck };
 				if (msg.recording) recording = { ...EMPTY_RECORDING_STATE, ...msg.recording };
 				if (Array.isArray(msg.chat)) chat = msg.chat;
+				if (typeof msg.agenda === 'string') agenda = msg.agenda;
+				if (Array.isArray(msg.polls)) polls = msg.polls;
 				for (const peer of (msg.peers ?? []) as CallPeerSummary[]) {
 					upsertRemote(peer);
 					await ensurePeerConnection(peer.peerId, myPeerId < peer.peerId);
@@ -491,34 +535,8 @@
 		}
 	}
 
-	async function toggleTrack(kind: 'audio' | 'video') {
-		const isAudio = kind === 'audio';
-		const enabling = isAudio ? (micOn = !micOn) : (camOn = !camOn);
-		const hasTrack = isAudio ? !!cameraStream?.getAudioTracks().length : !!cameraStream?.getVideoTracks().length;
-		if (enabling && !hasTrack && navigator.mediaDevices?.getUserMedia) {
-			try {
-				const s = await navigator.mediaDevices.getUserMedia(isAudio ? { audio: true } : { video: { width: { ideal: 1280 }, height: { ideal: 720 } } });
-				const track = isAudio ? s.getAudioTracks()[0] : s.getVideoTracks()[0];
-				if (track) {
-					cameraStream ??= new MediaStream();
-					cameraStream.addTrack(track);
-					if (isAudio) {
-						localStream = screenOn && screenStream ? screenStream : cameraStream;
-						attachSpeakingMonitor('local', cameraStream);
-						attachMixAudio('local', cameraStream);
-						await replaceTrack('audio', track, cameraStream);
-					} else if (!screenOn) {
-						localStream = cameraStream;
-						await replaceTrack('video', track);
-					}
-				}
-			} catch {
-				isAudio ? (micOn = false) : (camOn = false);
-				return void (mediaError = `Could not access ${isAudio ? 'microphone' : 'camera'}.`);
-			}
-		}
-		syncTracks();
-		if (stage === 'live') broadcastState();
+	async function toggleTrack(_kind: 'audio' | 'video') {
+		// Camera and microphone remain required and cannot be turned off.
 	}
 
 	async function stopScreenShare() {
@@ -696,6 +714,7 @@
 			isRecordingHost = true;
 			recUploadedBytes = 0;
 			timelineEvents = [];
+			if (agenda.trim()) logTimeline({ type: 'agenda', agenda });
 			if (deck.active && currentSlide) {
 				logTimeline({ type: 'slide', slideIndex: deck.slideIndex, slideId: currentSlide.id, title: currentSlide.title, kind: currentSlide.kind });
 			}
@@ -877,6 +896,17 @@
 		sendWs({ type: 'chat', text });
 	}
 
+	function handleAgendaChanged(next: string) {
+		agenda = next;
+		logTimeline({ type: 'agenda', agenda: next });
+	}
+
+	function handlePollsChanged(next: MeetPoll[]) {
+		polls = next;
+		const top = next[0];
+		if (top) logTimeline({ type: 'poll', pollId: top.id, prompt: top.prompt, kind: top.kind, status: top.status, summary: JSON.stringify(Object.values(top.responses ?? {}).map((r) => ({ name: r.name, choice: r.choice, text: r.text }))) });
+	}
+
 	function handleSlidesChanged(next: MeetingSlide[]) {
 		slides = next;
 		sendWs({ type: 'deck-reload' });
@@ -934,7 +964,10 @@
 		const tick = () => (nowClock = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
 		tick();
 		const clockTimer = setInterval(tick, 15_000);
-		return () => clearInterval(clockTimer);
+		clockOffsetMs = data.serverNowMs ? data.serverNowMs - Date.now() : 0;
+		nowMs = Date.now() + clockOffsetMs;
+		const gateTimer = setInterval(() => { nowMs = Date.now() + clockOffsetMs; }, 1000);
+		return () => { clearInterval(clockTimer); clearInterval(gateTimer); };
 	});
 	onDestroy(teardown);
 </script>
@@ -984,30 +1017,16 @@
 		<main class="lobby-main">
 			<div class="lobby-preview-col">
 				<div class="lobby-preview">
-					{#if localStream && camOn}
+					{#if localStream && hasRequiredMedia}
 						<video class="tile-video is-mirror" autoplay playsinline muted use:srcObject={localStream}></video>
+						<div class="lobby-req-pill">Camera & mic on</div>
 					{:else}
 						<div class="tile-avatar-wrap">
 							<span class="tile-avatar is-lg">{initials(displayName)}</span>
-							<span class="lobby-cam-note">Camera off</span>
+							<span class="lobby-cam-note">Camera & mic required</span>
+							<button type="button" class="join-secondary" onclick={() => startPreview(selectedAudioId || undefined, selectedVideoId || undefined)}>Enable camera & mic</button>
 						</div>
 					{/if}
-					<div class="lobby-preview-bar">
-						<button type="button" class="ctrl-circle" class:is-off={!micOn} aria-label={micOn ? 'Mute microphone' : 'Unmute microphone'} onclick={() => toggleTrack('audio')}>
-							{#if micOn}
-								<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
-							{:else}
-								<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" y1="2" x2="22" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
-							{/if}
-						</button>
-						<button type="button" class="ctrl-circle" class:is-off={!camOn} aria-label={camOn ? 'Turn off camera' : 'Turn on camera'} onclick={() => toggleTrack('video')}>
-							{#if camOn}
-								<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2" ry="2"/></svg>
-							{:else}
-								<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.66 6H14a2 2 0 0 1 2 2v2.34l1 1L22 8v8"/><path d="M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2l10 10Z"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
-							{/if}
-						</button>
-					</div>
 				</div>
 				{#if mediaError}<p class="lobby-warn">{mediaError}</p>{/if}
 				{#if audioDevices.length > 1 || videoDevices.length > 1}
@@ -1029,26 +1048,38 @@
 			<div class="lobby-join-col">
 				<h1>{data.meeting.title}</h1>
 				<p class="lobby-peers">
-					{#if initialPeers.length}
+					{#if joinLocked}
+						Opens at {formatOpenTime(data.opensAtMs, data.timeZone)} · {data.openMinsBefore} min before start
+					{:else if hostEarly}
+						Host early access · Opens for members in {formatCountdown(data.opensAtMs - nowMs)}
+					{:else if initialPeers.length}
 						In call: {initialPeers.map((p) => p.name).join(', ')}
 					{:else}
 						Ready to join
 					{/if}
 				</p>
 				{#if data.isGuest}
-					<input class="guest-input" type="text" bind:value={guestName} maxlength="60" placeholder="Your name" />
+					<input class="guest-input" type="text" bind:value={guestName} maxlength="60" placeholder="Your full name" required />
 				{/if}
 				<div class="lobby-actions">
-					<button type="button" class="join-primary" disabled={stage === 'connecting'} onclick={() => joinCall(false)}>
-						{stage === 'connecting' ? 'Joining…' : 'Join now'}
+					<button type="button" class="join-primary" disabled={stage === 'connecting' || joinLocked || needsName || !hasRequiredMedia} onclick={() => joinCall(false)}>
+						{joinLocked ? `Opens in ${formatCountdown(data.opensAtMs - nowMs)}` : needsName ? 'Enter your name' : !hasRequiredMedia ? 'Camera & mic required' : stage === 'connecting' ? 'Joining…' : 'Join now'}
 					</button>
-					{#if slides.length}
+					{#if slides.length && !joinLocked && hasRequiredMedia && !needsName}
 						<button type="button" class="join-secondary" disabled={stage === 'connecting'} onclick={() => joinCall(true)}>
 							Present ({slides.length})
 						</button>
 					{/if}
 				</div>
 				<div class="lobby-links">
+					{#if data.canAddSlides}
+						<button type="button" class="text-link" onclick={() => (lobbyDrawer = lobbyDrawer === 'slides' ? null : 'slides')}>
+							{lobbyDrawer === 'slides' ? 'Hide slides' : `Slides (${slides.length}) · + Add`}
+						</button>
+					{/if}
+					<button type="button" class="text-link" onclick={() => (lobbyDrawer = lobbyDrawer === 'agenda' ? null : 'agenda')}>
+						{lobbyDrawer === 'agenda' ? 'Hide agenda' : 'Agenda'}
+					</button>
 					<button type="button" class="text-link" onclick={copyMeetLink}>{copiedLink ? 'Link copied ✓' : 'Copy link'}</button>
 					{#if !data.isGuest}
 						<a class="text-link" href="/meetings/{meetingId}">Back to meeting</a>
@@ -1056,6 +1087,39 @@
 				</div>
 			</div>
 		</main>
+		{#if lobbyDrawer}
+			<div class="lobby-drawer-overlay">
+				<MeetDrawer
+					{meetingId}
+					tab={lobbyDrawer}
+					canManage={data.canManage}
+					canAddSlides={data.canAddSlides}
+					isGuest={data.isGuest}
+					guestToken={data.guestToken}
+					inviteToken={data.inviteToken}
+					inLobby={true}
+					{myVoterKey}
+					localPeerId={myPeerId}
+					{slides}
+					{deck}
+					peers={initialPeers}
+					localName={displayName}
+					localHand={false}
+					{chat}
+					{recordings}
+					{agenda}
+					{polls}
+					onClose={() => (lobbyDrawer = null)}
+					onPresentSlide={() => {}}
+					onStopPresent={() => {}}
+					onSlidesChanged={handleSlidesChanged}
+					onSendChat={sendChat}
+					onRecordingsChanged={(next) => (recordings = next)}
+					onAgendaChanged={handleAgendaChanged}
+					onPollsChanged={handlePollsChanged}
+				/>
+			</div>
+		{/if}
 
 	{:else}
 		{@const spotlightTile = !deck.active && pinnedPeerId ? (allTiles.find((t) => t.id === pinnedPeerId) ?? null) : null}
@@ -1065,6 +1129,13 @@
 			<main class="stage-wrap">
 				{#if statusNote || mediaError}
 					<div class="stage-toast">{statusNote || mediaError}</div>
+				{/if}
+				{#if openPollUnanswered && drawer !== 'votes'}
+					<button type="button" class="poll-banner" onclick={() => (drawer = 'votes')}>
+						<span class="poll-banner-dot"></span>
+						<span class="poll-banner-text">{openPollUnanswered.kind === 'question' ? 'Question' : 'Vote'}: {openPollUnanswered.prompt}</span>
+						<span class="poll-banner-cta">Respond</span>
+					</button>
 				{/if}
 
 				{#if deck.active && currentSlide}
@@ -1131,23 +1202,29 @@
 					{meetingId}
 					tab={drawer}
 					canManage={data.canManage}
+					canAddSlides={data.canAddSlides}
 					isGuest={data.isGuest}
+					guestToken={data.guestToken}
 					inviteToken={data.inviteToken}
+					{myVoterKey}
+					localPeerId={myPeerId}
 					{slides}
 					{deck}
 					peers={remotes}
 					localName={displayName}
-					localMic={micOn}
-					localCam={camOn}
 					localHand={handRaised}
 					{chat}
 					{recordings}
+					{agenda}
+					{polls}
 					onClose={() => (drawer = null)}
 					onPresentSlide={startPresentingSlide}
 					onStopPresent={stopPresentingDeck}
 					onSlidesChanged={handleSlidesChanged}
 					onSendChat={sendChat}
 					onRecordingsChanged={(next) => (recordings = next)}
+					onAgendaChanged={handleAgendaChanged}
+					onPollsChanged={handlePollsChanged}
 				/>
 			{/if}
 		</div>
@@ -1171,21 +1248,6 @@
 			</div>
 
 			<div class="bar-center">
-				<button type="button" class="ctrl-circle" class:is-off={!micOn} title={micOn ? 'Mute (M)' : 'Unmute (M)'} aria-label={micOn ? 'Mute' : 'Unmute'} onclick={() => toggleTrack('audio')}>
-					{#if micOn}
-						<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
-					{:else}
-						<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" y1="2" x2="22" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
-					{/if}
-				</button>
-
-				<button type="button" class="ctrl-circle" class:is-off={!camOn} title={camOn ? 'Camera off (V)' : 'Camera on (V)'} aria-label={camOn ? 'Turn off camera' : 'Turn on camera'} onclick={() => toggleTrack('video')}>
-					{#if camOn}
-						<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8Z"/><rect width="14" height="12" x="2" y="6" rx="2" ry="2"/></svg>
-					{:else}
-						<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.66 6H14a2 2 0 0 1 2 2v2.34l1 1L22 8v8"/><path d="M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2l10 10Z"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
-					{/if}
-				</button>
 
 				<div class="present-anchor">
 					<button
@@ -1246,6 +1308,15 @@
 			</div>
 
 			<div class="bar-right">
+				<button type="button" class="drawer-toggle" class:is-open={drawer === 'agenda'} title="Agenda" aria-label="Agenda" onclick={() => toggleDrawer('agenda')}>
+					<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
+				</button>
+
+				<button type="button" class="drawer-toggle" class:is-open={drawer === 'votes'} title="Votes & Q&A" aria-label="Votes & Q&A" onclick={() => toggleDrawer('votes')}>
+					<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg>
+					{#if openPoll}<span class="unread-dot"></span>{/if}
+				</button>
+
 				<button type="button" class="drawer-toggle" class:is-open={drawer === 'slides'} title="Slides" aria-label="Slides" onclick={() => toggleDrawer('slides')}>
 					<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="3" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
 					{#if slides.length}<span class="badge-num">{slides.length}</span>{/if}
@@ -1331,15 +1402,6 @@
 		background: #191614;
 		border: 1px solid var(--line);
 	}
-	.lobby-preview-bar {
-		position: absolute;
-		left: 0;
-		right: 0;
-		bottom: 16px;
-		display: flex;
-		justify-content: center;
-		gap: 12px;
-	}
 	.lobby-cam-note {
 		font-size: 0.86rem;
 		color: var(--muted);
@@ -1406,7 +1468,8 @@
 		border-radius: 999px;
 		cursor: pointer;
 	}
-	.join-primary:hover { background: var(--primary-hover); }
+	.join-primary:hover:not(:disabled) { background: var(--primary-hover); }
+	.join-primary:disabled { opacity: 0.45; cursor: not-allowed; }
 	.join-secondary {
 		border: 1px solid var(--line-strong);
 		background: #1d1a17;
@@ -1753,8 +1816,6 @@
 		transition: background-color 0.14s, color 0.14s;
 	}
 	.ctrl-circle:hover { background: #342f2b; }
-	.ctrl-circle.is-off { background: #b91c1c; color: #fff; }
-	.ctrl-circle.is-off:hover { background: #dc2626; }
 	.ctrl-circle.is-active { background: #22c55e; color: #0b180e; }
 	.ctrl-circle.is-rec { background: #dc2626; color: #fff; box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.28); }
 	.ctrl-circle:disabled { opacity: 0.5; cursor: wait; }
@@ -1850,5 +1911,52 @@
 		.drawer-toggle .badge-num { display: none; }
 		.pill-select { max-width: 170px; }
 		.tile-pin { opacity: 1; }
+	}
+
+	.lobby-req-pill {
+		position: absolute;
+		bottom: 12px;
+		left: 12px;
+		background: rgba(12, 11, 10, 0.72);
+		backdrop-filter: blur(8px);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		color: #e4e4e7;
+		font: 500 0.76rem/1 var(--sans);
+		padding: 6px 10px;
+		border-radius: 999px;
+	}
+	.lobby-drawer-overlay {
+		position: fixed;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 40;
+		display: flex;
+		box-shadow: -12px 0 36px rgba(0, 0, 0, 0.5);
+	}
+	.poll-banner {
+		position: absolute;
+		bottom: 66px;
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: 20;
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
+		max-width: min(560px, calc(100% - 28px));
+		padding: 8px 10px 8px 14px;
+		border-radius: 999px;
+		border: 1px solid rgba(220, 38, 38, 0.5);
+		background: rgba(24, 22, 20, 0.94);
+		backdrop-filter: blur(10px);
+		color: #fff;
+		font: 500 0.84rem/1.2 var(--sans);
+		cursor: pointer;
+	}
+	.poll-banner-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--primary); flex: none; }
+	.poll-banner-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.poll-banner-cta {
+		flex: none; background: var(--primary); color: #fff; font-weight: 600;
+		font-size: 0.76rem; padding: 5px 10px; border-radius: 999px;
 	}
 </style>

@@ -1,4 +1,4 @@
-import { EMPTY_DECK_STATE, EMPTY_RECORDING_STATE, type ChatMsg, type DeckSyncState, type RecordingSyncState } from '../meet.ts';
+import { EMPTY_DECK_STATE, EMPTY_RECORDING_STATE, type ChatMsg, type DeckSyncState, type MeetPoll, type RecordingSyncState } from '../meet.ts';
 
 /** Cloudflare Durable Object for real-time WebRTC signaling, presence, synchronized slide decks, multi-track recording state, and chat. */
 export type PeerState = {
@@ -30,6 +30,8 @@ export class MeetingRoom implements DurableObject {
 	private deck: DeckSyncState = { ...EMPTY_DECK_STATE };
 	private recording: RecordingSyncState = { ...EMPTY_RECORDING_STATE };
 	private chat: ChatMsg[] = [];
+	private agenda: string | null = null;
+	private polls: MeetPoll[] = [];
 	private hydrated = false;
 
 	constructor(ctx: DurableObjectState) {
@@ -41,21 +43,25 @@ export class MeetingRoom implements DurableObject {
 		this.hydrated = true;
 		if (!this.ctx.storage?.get) return;
 		try {
-			const [deck, recording, chat] = await Promise.all([
+			const [deck, recording, chat, agenda, polls] = await Promise.all([
 				this.ctx.storage.get<DeckSyncState>('deck'),
 				this.ctx.storage.get<RecordingSyncState>('recording'),
-				this.ctx.storage.get<ChatMsg[]>('chat')
+				this.ctx.storage.get<ChatMsg[]>('chat'),
+				this.ctx.storage.get<string>('agenda'),
+				this.ctx.storage.get<MeetPoll[]>('polls')
 			]);
 			if (deck) this.deck = { ...EMPTY_DECK_STATE, ...deck };
 			if (recording) this.recording = { ...EMPTY_RECORDING_STATE, ...recording };
 			if (Array.isArray(chat)) this.chat = chat.slice(-MAX_CHAT);
+			if (typeof agenda === 'string') this.agenda = agenda;
+			if (Array.isArray(polls)) this.polls = polls.slice(-40);
 		} catch {}
 	}
 
 	private async persistRoomState() {
 		if (!this.ctx.storage?.put) return;
 		try {
-			await this.ctx.storage.put({ deck: this.deck, recording: this.recording, chat: this.chat });
+			await this.ctx.storage.put({ deck: this.deck, recording: this.recording, chat: this.chat, ...(this.agenda !== null ? { agenda: this.agenda } : {}), polls: this.polls });
 		} catch {}
 	}
 
@@ -64,7 +70,20 @@ export class MeetingRoom implements DurableObject {
 		const url = new URL(request.url);
 		if (url.pathname.endsWith('/presence')) {
 			const peers = this.allPeers();
-			return Response.json({ count: peers.length, peers, deck: this.deck, recording: this.recording });
+			return Response.json({ count: peers.length, peers, deck: this.deck, recording: this.recording, agenda: this.agenda, polls: this.polls });
+		}
+		if (url.pathname.endsWith('/live-state') && request.method === 'POST') {
+			const body = (await request.json().catch(() => null)) as { agenda?: string; polls?: MeetPoll[]; deckReload?: boolean } | null;
+			if (body) {
+				if (typeof body.agenda === 'string') this.agenda = body.agenda.slice(0, 60_000);
+				if (Array.isArray(body.polls)) this.polls = body.polls.slice(-40);
+				await this.persistRoomState();
+				if (body.deckReload) this.broadcast({ type: 'deck-reload' });
+				if (typeof body.agenda === 'string' || Array.isArray(body.polls)) {
+					this.broadcast({ type: 'live-sync', ...(typeof body.agenda === 'string' ? { agenda: this.agenda } : {}), ...(Array.isArray(body.polls) ? { polls: this.polls } : {}) });
+				}
+			}
+			return Response.json({ ok: true, agenda: this.agenda, polls: this.polls });
 		}
 		if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return new Response('Expected WebSocket upgrade', { status: 426 });
 
@@ -73,8 +92,8 @@ export class MeetingRoom implements DurableObject {
 			peerId,
 			memberId: Number(request.headers.get('x-member-id') || '0'),
 			name: (request.headers.get('x-member-name') || 'Member').slice(0, 100),
-			mic: url.searchParams.get('mic') !== '0',
-			cam: url.searchParams.get('cam') !== '0',
+			mic: true,
+			cam: true,
 			screen: false,
 			hand: false,
 			joinedAt: new Date().toISOString()
@@ -95,7 +114,9 @@ export class MeetingRoom implements DurableObject {
 			peers: existing,
 			deck: this.deck,
 			recording: this.recording,
-			chat: this.chat
+			chat: this.chat,
+			agenda: this.agenda,
+			polls: this.polls
 		});
 		this.broadcast({ type: 'peer-joined', peer }, server);
 		return new Response(null, { status: 101, webSocket: client });
@@ -116,8 +137,8 @@ export class MeetingRoom implements DurableObject {
 		if (msg.type === 'state') {
 			const next: PeerState = {
 				...sender,
-				mic: typeof msg.mic === 'boolean' ? msg.mic : sender.mic,
-				cam: typeof msg.cam === 'boolean' ? msg.cam : sender.cam,
+				mic: true,
+				cam: true,
 				screen: typeof msg.screen === 'boolean' ? msg.screen : sender.screen,
 				hand: typeof msg.hand === 'boolean' ? msg.hand : sender.hand
 			};
