@@ -3,6 +3,7 @@ import { badgerDiscordMember, bearerViewer, sessionViewer } from '$lib/server/au
 import { loadViewer } from '$lib/server/db';
 import { recordEdit } from '$lib/server/history';
 import { isLinkPreviewBot, renderOgHtml } from '$lib/server/files';
+import { verifyMeetGuestToken } from '$lib/server/meet-studio';
 import { rebuildWebsiteQuietly } from '$lib/server/website';
 
 /** Pages and endpoints anyone can reach: sign-in, the iPhone app's API, MCP (bearer-auth), CLI download, public meeting forms, the team sign-up form, the website's text and newsletter signup, Badger's (signed with its token), signed share preview links, and iOS profiled's signed UDID enrollment callback. */
@@ -11,6 +12,7 @@ const PUBLIC = [/^\/(login|verify|logout|done|privacy|join)$/, /^\/api\/app\//, 
 function safePagePreview(url: URL): { title: string; description: string } {
 	const p = url.pathname;
 	if (p === '/photos') return { title: 'Photos — Agentic AI UW Hub', description: 'Club photo gallery in the Hub. Sign in to view.' };
+	if (p.startsWith('/meet/')) return { title: 'Meet — Agentic AI UW Hub', description: 'Dedicated video call room on Agentic AI UW Hub.' };
 	if (p.startsWith('/meetings')) return { title: 'Meetings — Agentic AI UW Hub', description: 'Club meetings and agendas in the Hub. Sign in to view.' };
 	if (p.startsWith('/handbook')) return { title: 'Knowledge base — Agentic AI UW Hub', description: 'Club handbook and documentation. Sign in to view.' };
 	if (p.startsWith('/tasks')) return { title: 'Tasks — Agentic AI UW Hub', description: 'Club tasks and boards in the Hub. Sign in to view.' };
@@ -21,18 +23,18 @@ function safePagePreview(url: URL): { title: string; description: string } {
 /** Endpoints called from outside the Hub's browser session (check their own origin, Bearer token, or signed enrollment token). */
 const CROSS_ORIGIN_OK = /^(\/api\/newsletter|\/api\/github\/webhook|\/api\/hive-iphone\/enroll|\/mcp)$/;
 /** Routes that either have their own dedicated snapshot/revision logging or are read-only/auth endpoints. */
-const SKIP_GENERIC_HISTORY = /^(\/login|\/verify|\/logout|\/hub-links|\/hub-assistant|\/outreach(\/|$)|\/handbook(\/|$)|\/history(\/|$)|\/api\/newsletter|\/api\/hive-iphone\/enroll|\/mcp)/;
+const SKIP_GENERIC_HISTORY = /^(\/login|\/verify|\/logout|\/hub-links|\/hub-assistant|\/meet\/\d+(\/|$)|\/outreach(\/|$)|\/handbook(\/|$)|\/history(\/|$)|\/api\/newsletter|\/api\/hive-iphone\/enroll|\/mcp)/;
 /** Meeting pages that save as you type. Their saves fold into one history entry (recordEdit's mergeMinutes). */
 const SAVES_AS_YOU_TYPE = /^\/meetings\/\d+\/(agenda|attendance|update|summary|checklist|decisions)(\/|$)/;
 /** Paths whose POST mutations can actually alter the public website (avoids 15+ D1 siteFeed queries on live meeting typing/votes/tasks/email). */
 const WEBSITE_AFFECTING_POST = /^\/(handbook|site|teams|people|photos|meetings|settings)(\/|$)/;
-const SKIP_WEBSITE_REBUILD = /^\/meetings\/\d+\/(live|agenda|attendance|update|summary|checklist|decisions|votes|rounds|timer|comments)(\/|$)|\/(tasks|board-tasks|comments|files)(\/|$)/;
+const SKIP_WEBSITE_REBUILD = /^\/meetings\/\d+\/(live|agenda|attendance|update|summary|checklist|decisions|votes|rounds|timer|comments)(\/|$)|^\/meet\/\d+(\/|$)|\/(tasks|board-tasks|comments|files)(\/|$)/;
 const SECRET_FIELD = /pass|secret|token|cookie|auth|code|credential|signature/i;
 
 async function captureSafeMutationPayload(request: Request, pathname: string): Promise<Record<string, unknown> | undefined> {
 	const ct = (request.headers.get('content-type') ?? '').toLowerCase();
 	const len = Number(request.headers.get('content-length') ?? '0');
-	if (len > 40_000 || ct.includes('application/octet-stream')) return undefined;
+	if (len > 40_000 || ct.includes('application/octet-stream') || pathname.startsWith('/meet/')) return undefined;
 	if (ct.includes('multipart/form-data') && (pathname.startsWith('/files') || pathname.startsWith('/photos'))) return undefined;
 	try {
 		const clone = request.clone();
@@ -105,15 +107,20 @@ export const handle: Handle = async ({ event, resolve }) => {
 			viewer = await sessionViewer(event);
 		}
 		if (!viewer) {
-			if (hasBearer) return new Response('Unauthorized.', { status: 401 });
-			if (request.method === 'GET' && isLinkPreviewBot(request.headers.get('User-Agent'))) {
-				const preview = safePagePreview(url);
-				return renderOgHtml({ ...preview, url: url.href });
+			const meetMatch = /^\/meet\/(\d+)(\/|$)/.exec(url.pathname);
+			const validMeetGuest = meetMatch ? await verifyMeetGuestToken(event.locals.env, Number(meetMatch[1]), url.searchParams.get('k')) : false;
+			if (!validMeetGuest) {
+				if (hasBearer) return new Response('Unauthorized.', { status: 401 });
+				if (request.method === 'GET' && isLinkPreviewBot(request.headers.get('User-Agent'))) {
+					const preview = safePagePreview(url);
+					return renderOgHtml({ ...preview, url: url.href });
+				}
+				if (request.method !== 'GET') redirect(302, '/login');
+				redirect(302, `/login?next=${encodeURIComponent(url.pathname + url.search)}`);
 			}
-			if (request.method !== 'GET') redirect(302, '/login');
-			redirect(302, `/login?next=${encodeURIComponent(url.pathname + url.search)}`);
+		} else {
+			event.locals.viewer = viewer;
 		}
-		event.locals.viewer = viewer;
 		if (request.method === 'GET') {
 			const p = url.pathname;
 			if (p === '/inbox' || p.startsWith('/inbox/')) redirect(301, `/email${p.slice(6)}${url.search}`);

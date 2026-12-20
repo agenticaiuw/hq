@@ -392,7 +392,7 @@ const TOOLS: ToolEntry[] = [
 			return {
 				meeting: meetingJson(m, env.APP_URL),
 				call: {
-					join_url: `${env.APP_URL}/meetings/${mid}?join=1`,
+					join_url: `${env.APP_URL}/meet/${mid}`,
 					active_count: callPresence.count,
 					participants: callPresence.peers.map((p) => ({ member_id: p.memberId, name: p.name }))
 				},

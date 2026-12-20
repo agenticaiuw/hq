@@ -13,6 +13,7 @@ import {
 	runnerFor, setTeams, setWho, summaryRevisions
 } from '$lib/server/meetings';
 import { announceCanceled, announceMeeting, MEETING_SOON_HOURS, meetingPeople, notifyHost, reminderTimes, remindKey } from '$lib/server/reminders';
+import { listRecordingSessions, listSlides } from '$lib/server/meet-studio';
 import { boardTasks } from '$lib/server/tasks';
 import { rebuildWebsiteQuietly } from '$lib/server/website';
 import type { AttendanceStatus, Env, Member, TaskRow, Viewer } from '$lib/types';
@@ -38,10 +39,11 @@ async function loadPastSeries(db: D1Database, m: { id: number; series_id: number
 
 export const load: PageServerLoad = async ({ params, url, locals: { env, viewer: v } }) => {
 	const m = await requireMeeting(env, v, params.id);
+	if (url.searchParams.get('join') === '1') redirect(302, `/meet/${m.id}`);
 	const db = env.DB, zone = env.TIMEZONE, today = todayIn(zone), exec = isExec(v), editable = canEditMeeting(v, m);
 	const canManageLive = editable || v.id === m.host_id || v.id === m.cohost_id;
 	const mTeamIds = meetingTeams(m).map((t) => t.id);
-	const [rosterRows, actions, people, toRemind, content, attendance, summary, series, updates, pastSeries, readableKb, callPresence, liveState, ratifiedDecisions, decisionTeams, rawBoardTasks, backlinks] = await Promise.all([
+	const [rosterRows, actions, people, toRemind, content, attendance, summary, series, updates, pastSeries, readableKb, callPresence, liveState, ratifiedDecisions, decisionTeams, rawBoardTasks, backlinks, slides, recordings] = await Promise.all([
 		rosterFor(db, m),
 		all<TaskRow>(db, `${TASK_SELECT} WHERE t.meeting_id = ? ORDER BY t.status = 'open' DESC, t.due_date, a.name`, m.id),
 		editable ? activeMembers(db) : Promise.resolve([] as Member[]),
@@ -62,7 +64,9 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer:
 		decisionsFromMeeting(db, v, m.id),
 		all<{ id: number; name: string; kind: string }>(db, `SELECT id, name, kind FROM teams WHERE archived = 0 ${exec ? '' : "AND kind = 'project'"} ORDER BY kind = 'exec' DESC, name COLLATE NOCASE`),
 		mTeamIds.length ? boardTasks(db, v.id, { teamIds: mTeamIds, status: 'open', excludeExec: !exec }).catch(() => []) : Promise.resolve([]),
-		backlinksFor(db, v, `/meetings/${m.id}`, m.id)
+		backlinksFor(db, v, `/meetings/${m.id}`, m.id),
+		listSlides(db, m.id),
+		listRecordingSessions(db, m.id)
 	]);
 	const [decisionsById, kbPages] = await Promise.all([
 		meetingDecisionBlocks(db, v, m.id, `${m.agenda}\n${m.summary ?? ''}`, ratifiedDecisions),
@@ -82,7 +86,7 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer:
 		others: m.all_leads ? [] : roster(people.filter((p) => !roster_.some((r) => r.id === p.id))),
 		toRemind: toRemind.length, reminded: m.reminded_day_for === remindKeyNow || m.reminded_soon_for === remindKeyNow,
 		remindAhead, content, pastSeries, kbPages, callPeers: callPresence.peers, liveState: { ...liveState, decisionsById },
-		ratifiedDecisions, decisionTeams, autoJoin: url.searchParams.get('join') === '1',
+		ratifiedDecisions, decisionTeams, slidesCount: slides.length, recordings,
 		attendance: {
 			history: attendance.history.map(({ id, title, date }) => ({ id, title, date })),
 			rows: attendance.rows, expected: attendance.expected, kind: m.kind,

@@ -10,8 +10,8 @@
 	import Field from '$lib/components/Field.svelte';
 	import Markdown from '$lib/components/Markdown.svelte';
 	import MeetingAgenda from '$lib/components/MeetingAgenda.svelte';
-	import MeetingCall, { type CallPeerSummary } from '$lib/components/MeetingCall.svelte';
 	import MeetingFiles from '$lib/components/MeetingFiles.svelte';
+	import { formatBytes, formatDuration, type CallPeerSummary } from '$lib/meet';
 	import MemberSelect from '$lib/components/MemberSelect.svelte';
 	import TaskList from '$lib/components/TaskList.svelte';
 	import WhenInput from '$lib/components/WhenInput.svelte';
@@ -42,7 +42,7 @@
 	let view = $derived<View>(data.selectedView);
 	let presenting = $state(false), presentSize = $state(1.3), agendaRef = $state<MeetingAgenda | null>(null);
 	let agendaMode = $state<'before' | 'during'>('before'), saveStatus = $state<'idle' | 'saving' | 'saved' | 'error'>('idle'), savedAt = $state('');
-	let callOpen = $state(false), callPeers = $state<CallPeerSummary[]>([]), callCount = $state(0);
+	let callCount = $state(0), copiedMeet = $state(false);
 	const decisionOptions = $derived(decisionTargetOptions(data.decisionTeams, isExec(v)));
 	const defaultDecisionTarget = $derived.by(() => {
 		const def = defaultMeetingDecisionTarget(m);
@@ -63,9 +63,7 @@
 			summaryStatus = 'idle';
 		}
 		const peers = data.callPeers ?? [];
-		callPeers = peers;
 		callCount = peers.length;
-		if (data.autoJoin) callOpen = true;
 	});
 
 	async function persistSummary(html: string) {
@@ -130,13 +128,12 @@
 		reveal();
 		window.addEventListener('hashchange', reveal);
 		const poll = setInterval(async () => {
-			if (callOpen || document.hidden) return;
+			if (document.hidden) return;
 			try {
 				const res = await fetch(`/meetings/${m.id}/call`, { headers: { accept: 'application/json' } });
 				if (res.ok) {
 					const body = (await res.json()) as { count: number; peers: CallPeerSummary[] };
-					callPeers = body.peers ?? [];
-					callCount = body.count ?? callPeers.length;
+					callCount = body.count ?? body.peers?.length ?? 0;
 				}
 			} catch {}
 		}, 15000);
@@ -156,11 +153,14 @@
 <header class="detail-head">
 	<div class="detail-head-main">
 		<h1>{m.title}</h1>
-		{#if (!callOpen && (!data.ended || callCount > 0)) || data.editable}
+		{#if !data.ended || callCount > 0 || data.editable}
 			<div class="actions">
-				{#if !callOpen && (!data.ended || callCount > 0)}
-					<button type="button" class="btn small" class:primary={data.started || callCount > 0} onclick={() => (callOpen = true)}>
+				{#if !data.ended || callCount > 0}
+					<a href="/meet/{m.id}" class="btn small" class:primary={data.started || callCount > 0}>
 						{#if callCount > 0}<span class="call-dot" aria-hidden="true"></span>Join call ({callCount}){:else}Join call{/if}
+					</a>
+					<button type="button" class="btn small ghost" onclick={async () => { try { await navigator.clipboard.writeText(`${location.origin}/meet/${m.id}`); copiedMeet = true; setTimeout(() => (copiedMeet = false), 1800); } catch {} }}>
+						{copiedMeet ? 'Copied' : 'Copy link'}
 					</button>
 				{/if}
 				{#if data.editable}
@@ -185,8 +185,6 @@
 		{/if}
 	</dl>
 </header>
-
-<MeetingCall meetingId={m.id} meetingTitle={m.title} viewerName={v.name} initialPeers={callPeers} bind:open={callOpen} onCountChange={(n) => (callCount = n)} />
 
 {#if data.canCheckIn}
 	<form method="post" action="/meetings/{m.id}?/checkIn" class="card stack check-in" use:attendanceAutosave>
@@ -360,7 +358,44 @@
 			<AttendanceHistory {roster} {...data.attendance} />
 		</div>
 
-		<div id="meeting-library-panel" class="meeting-tab-panel" role="tabpanel" aria-labelledby="library-tab" hidden={view !== 'library'}>
+		<div id="meeting-library-panel" class="meeting-tab-panel stack" role="tabpanel" aria-labelledby="library-tab" hidden={view !== 'library'}>
+			{#if data.recordings?.length}
+				<section class="card stack" style="gap: 12px;">
+					<div class="mt-head">
+						<h2 class="section-title" style="margin:0">Recordings <span class="count">{data.recordings.length}</span></h2>
+						<a class="btn small ghost" href="/meet/{m.id}">Open Meet →</a>
+					</div>
+					{#each data.recordings as sess (sess.id)}
+						<div class="rec-session">
+							<div class="mt-head">
+								<strong>{sess.title}</strong>
+								<div class="row" style="gap: 8px;">
+									<span class="hint" style="margin:0">{formatDuration(sess.duration_sec)} · {sess.tracks.length} tracks</span>
+									<a class="btn small ghost" href="/meet/{m.id}/recordings/{sess.id}/manifest?download=1">Manifest JSON</a>
+								</div>
+							</div>
+							<ul class="att-list">
+								{#each sess.tracks as t (t.id)}
+									<li class="library-file">
+										<div class="library-file-info">
+											<a href="/meet/{m.id}/recordings/tracks/{t.id}?download=1">{t.label} ({t.kind})</a>
+											<span class="hint">{formatBytes(t.size)} · {t.status}</span>
+										</div>
+										{#if t.status === 'ready'}
+											{#if t.media_type.startsWith('audio/')}
+												<audio controls preload="none" src="/meet/{m.id}/recordings/tracks/{t.id}"></audio>
+											{:else}
+												<!-- svelte-ignore a11y_media_has_caption -->
+												<video controls preload="none" style="max-width:260px;border-radius:8px;" src="/meet/{m.id}/recordings/tracks/{t.id}"></video>
+											{/if}
+										{/if}
+									</li>
+								{/each}
+							</ul>
+						</div>
+					{/each}
+				</section>
+			{/if}
 			<MeetingFiles {m} viewer={v} content={data.content} zone={data.zone} />
 		</div>
 	</div>
