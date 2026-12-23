@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { docTabsToMarkdown, docToPlainText, extractEmbeddedBlocks, hasDocTabs, isRichHtml, markdownToEditorHtml, parseDocTabs, preserveEmbeddedBlocks, renderMarkdown, sanitizeDocHtml, serializeDocTabs, toEditorHtml } from '../src/lib/doc-html.ts';
+import { docTabsToMarkdown, docToParagraphs, docToPlainText, docToStructuredSections, extractEmbeddedBlocks, hasDocTabs, htmlToMarkdown, isRichHtml, markdownToEditorHtml, parseDocTabs, preserveEmbeddedBlocks, renderMarkdown, sanitizeDocHtml, serializeDocTabs, toEditorHtml } from '../src/lib/doc-html.ts';
 
 test('sanitizeDocHtml keeps safe TipTap HTML and strips scripts/handlers/javascript links', () => {
 	const dirty =
@@ -72,4 +72,40 @@ test('parseDocTabs, serializeDocTabs, and docTabsToMarkdown round-trip multi-tab
 	const md = docTabsToMarkdown(raw);
 	assert.match(md, /## Priorities\n\nItem 1/);
 	assert.match(md, /## Subteams\n\nLead: Yuliia/);
+});
+
+test('htmlToMarkdown, docToStructuredSections, and docToParagraphs convert rich TipTap HTML with zero raw tags', () => {
+	const rich =
+		'<p>Agentic AI UW is a project-based club &amp; community.</p>' +
+		'<p>Second intro paragraph with &mdash; dash.</p>' +
+		'<h2>We&#39;re Curious</h2>' +
+		'<p>First principle with <a href="https://agenticaiuw.com">our site</a>.</p>' +
+		'<p>&ldquo;Quote&rdquo; &mdash; Evan</p>' +
+		'<h2>We Build Useful Things</h2>' +
+		'<p>Real engineering work.</p>';
+
+	const md = htmlToMarkdown(rich);
+	assert.doesNotMatch(md, /<\/?(?:p|h2|a)\b/i);
+	assert.match(md, /Agentic AI UW is a project-based club & community\./);
+	assert.match(md, /## We're Curious/);
+	assert.match(md, /\[our site\]\(https:\/\/agenticaiuw\.com\)/);
+
+	const structured = docToStructuredSections(rich);
+	assert.deepEqual(structured.intro, [
+		'Agentic AI UW is a project-based club & community.',
+		'Second intro paragraph with — dash.'
+	]);
+	assert.deepEqual(structured.sections, [
+		{
+			heading: "We're Curious",
+			paragraphs: ['First principle with our site.', '“Quote” — Evan']
+		},
+		{
+			heading: 'We Build Useful Things',
+			paragraphs: ['Real engineering work.']
+		}
+	]);
+
+	const paras = docToParagraphs('<p>First hive paragraph.</p><p>Second hive paragraph.</p>');
+	assert.deepEqual(paras, ['First hive paragraph.', 'Second hive paragraph.']);
 });

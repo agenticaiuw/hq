@@ -73,21 +73,21 @@
 		"items": [
 			{
 				"key": "discord",
-				"n": 572,
+				"n": 566,
 				"approx": false,
 				"label": "Discord members",
 				"prose": "members in its Discord"
 			},
 			{
 				"key": "mailing",
-				"n": 388,
+				"n": 390,
 				"approx": false,
 				"label": "on the mailing list",
 				"prose": "people on its mailing list"
 			},
 			{
 				"key": "team",
-				"n": 80,
+				"n": 81,
 				"approx": false,
 				"label": "project team members",
 				"prose": "members on its project teams"
@@ -118,7 +118,7 @@
 		"heading": "Meet the founding board",
 		"members": [
 			{
-				"title": "Founder and President",
+				"title": "Founder, President, Head of Hardware",
 				"linkedin": "https://www.linkedin.com/in/evan1liu/",
 				"officeHours": "https://cal.com/evan-liu-u8mnsi/evan-s-office-hours?overlayCalendar=true",
 				"photo": "/images/board/evan-liu.jpg",
@@ -128,7 +128,7 @@
 				"subteam": "hardware"
 			},
 			{
-				"title": "Vice President",
+				"title": "Vice President, Head of Product Design",
 				"linkedin": "https://www.linkedin.com/in/joslyn-deguzman/",
 				"officeHours": "https://cal.com/joslyn-deguzman-thpsg1/15min?overlayCalendar=true&date=2026-09-23",
 				"photo": "/images/board/joslyn-deguzman.jpg",
@@ -138,7 +138,7 @@
 				"subteam": "design"
 			},
 			{
-				"title": "Founding Member",
+				"title": "Head of Research",
 				"linkedin": "https://www.linkedin.com/in/ryan-khalili/",
 				"officeHours": "https://cal.com/ryan-khalili2/30min?overlayCalendar=true",
 				"photo": "/images/board/ryan-khalili.jpg",
@@ -148,7 +148,7 @@
 				"subteam": "research"
 			},
 			{
-				"title": "Founding Member",
+				"title": "Head of Cloud",
 				"linkedin": "https://www.linkedin.com/in/anandindukuri/",
 				"officeHours": "https://cal.com/anand-indukuri-rbwhoj/cloud-team-office-hours?overlayCalendar=true",
 				"photo": "/images/board/anand-indukuri.jpg",
@@ -158,7 +158,7 @@
 				"subteam": "cloud"
 			},
 			{
-				"title": "Founding Member",
+				"title": "Head of Automation",
 				"linkedin": "https://www.linkedin.com/in/ifesol/",
 				"officeHours": "https://cal.com/ife-solarin-j1xfse/office-hours?overlayCalendar=true",
 				"photo": "/images/board/ife-solarin.jpg",
@@ -168,7 +168,7 @@
 				"subteam": "automation"
 			},
 			{
-				"title": "Founding Member",
+				"title": "Head of Automation",
 				"linkedin": "https://www.linkedin.com/in/bala-shukla/",
 				"officeHours": "https://cal.com/bala-shukla-z5su5x/15min?overlayCalendar=true",
 				"photo": "/images/board/bala-shukla.jpg",
@@ -178,7 +178,7 @@
 				"subteam": "automation"
 			},
 			{
-				"title": "Founding Member",
+				"title": "Head of Business",
 				"linkedin": "https://www.linkedin.com/in/zahramoosani/",
 				"officeHours": "https://calendly.com/zahrazmoosani/30min",
 				"photo": "/images/board/zahra-moosani.jpg",
@@ -258,8 +258,7 @@
 				"heads": [
 					"Evan Liu"
 				],
-				"leads": [],
-				"meeting": "Sun, Dec 6, 12:00–4:00 PM · Wisconsin Entrepreneurship Hub 2nd floor (1403 University Ave)"
+				"leads": []
 			},
 			{
 				"k": "automation",
@@ -282,18 +281,17 @@
 				"leads": [
 					{
 						"name": "Lokesh Sai Dasari",
-						"title": ""
+						"title": "Mobile Automation Lead"
 					},
 					{
 						"name": "Maxwell Malinsky",
-						"title": ""
+						"title": "Browser & App Lead"
 					},
 					{
 						"name": "Nakul Solai",
-						"title": ""
+						"title": "Desktop Lead"
 					}
 				],
-				"meeting": "Sun, Dec 6, 2:00–4:00 PM · Wisconsin Entrepreneurship Hub 2nd floor (1403 University Ave)",
 				"photos": [
 					"https://hub.agenticaiuw.com/api/site/photo/28144197-b8af-4b92-b9f7-c9bf2a435e5b",
 					"https://hub.agenticaiuw.com/api/site/photo/1d60f8dd-cf5c-497e-842c-1ff163f53b05"
@@ -330,7 +328,6 @@
 						"title": ""
 					}
 				],
-				"meeting": "Sun, Dec 6, 1:00–3:00 PM · Wisconsin Entrepreneurship Hub 2nd floor (1403 University Ave)",
 				"photos": [
 					"https://hub.agenticaiuw.com/api/site/photo/944f53fc-fba8-4493-a90c-281653664769",
 					"https://hub.agenticaiuw.com/api/site/photo/8682b393-4226-4aaf-b1dc-ec45919456c5",
@@ -357,22 +354,24 @@
 				"leads": [
 					{
 						"name": "Arun Baliga",
-						"title": ""
+						"title": "Tools/Harness & Orchestration Lead"
 					},
 					{
 						"name": "Nakul Solai",
-						"title": ""
+						"title": "Tools/Harness & Orchestration Lead"
 					},
 					{
 						"name": "Stepan Dyachenko",
-						"title": ""
+						"title": "System States and Memory Lead"
 					},
 					{
 						"name": "Yuliia",
-						"title": ""
+						"title": "LLM Optimization Lead"
 					}
 				],
-				"meeting": "Sun, Dec 6, 1:30–4:00 PM · Wisconsin Entrepreneurship Hub 1st Floor Meeting Room (1403 University Ave)"
+				"photos": [
+					"https://hub.agenticaiuw.com/api/site/photo/058f9674-2ab5-4836-8bb0-6bfecc5fbed8"
+				]
 			},
 			{
 				"k": "design",
@@ -396,8 +395,7 @@
 						"name": "Julian Gomes",
 						"title": ""
 					}
-				],
-				"meeting": "Sun, Dec 6, 12:00–2:00 PM · Wisconsin Entrepreneurship Hub 2nd floor (1403 University Ave)"
+				]
 			},
 			{
 				"k": "business",
@@ -407,7 +405,7 @@
 				"line": "",
 				"goals": [],
 				"code": [
-					"https://github.com/agenticaiuw/website"
+					"https://github.com/agenticaiuw/hq"
 				],
 				"heads": [
 					"Zahra Moosani"
@@ -415,10 +413,9 @@
 				"leads": [
 					{
 						"name": "Yaroslav Ohorodnik",
-						"title": ""
+						"title": "Finance Lead"
 					}
 				],
-				"meeting": "Sun, Dec 6, 2:00–3:30 PM · Wisconsin Entrepreneurship Hub 1st Floor Meeting Room (1403 University Ave)",
 				"photos": [
 					"https://hub.agenticaiuw.com/api/site/photo/342fc192-5b31-44b0-85d6-401a1e0ac809"
 				]
@@ -528,6 +525,13 @@
 	},
 	"photos": {
 		"items": [
+			{
+				"key": "058f9674-2ab5-4836-8bb0-6bfecc5fbed8",
+				"url": "https://hub.agenticaiuw.com/api/site/photo/058f9674-2ab5-4836-8bb0-6bfecc5fbed8",
+				"group": "Dec 6 Research Team",
+				"teamId": 6,
+				"takenAt": "2026-12-06"
+			},
 			{
 				"key": "342fc192-5b31-44b0-85d6-401a1e0ac809",
 				"url": "https://hub.agenticaiuw.com/api/site/photo/342fc192-5b31-44b0-85d6-401a1e0ac809",

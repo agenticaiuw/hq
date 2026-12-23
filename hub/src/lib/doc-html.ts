@@ -87,9 +87,24 @@ export function preserveEmbeddedBlocks(prevHtml: string, incomingHtml: string, k
 	return res;
 }
 
-export const isRichHtml = (src: string) => /^\s*<(?:p|div|ul|ol|li|h[1-6]|blockquote|hr|pre)\b/i.test(src);
+export const isRichHtml = (src: string) => /^\s*(?:<!--[\s\S]*?-->\s*)*<(?:p|div|ul|ol|li|h[1-6]|blockquote|hr|pre)\b/i.test(src);
 
-const decodeBasicEntities = (s: string) =>
+const NAMED_ENTITIES: Record<string, string> = {
+	nbsp: ' ',
+	quot: '"',
+	apos: "'",
+	lt: '<',
+	gt: '>',
+	mdash: '—',
+	ndash: '–',
+	lsquo: '‘',
+	rsquo: '’',
+	ldquo: '“',
+	rdquo: '”',
+	hellip: '…'
+};
+
+export const decodeHtmlEntities = (s: string) =>
 	s
 		.replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => {
 			const cp = parseInt(h, 16);
@@ -99,11 +114,13 @@ const decodeBasicEntities = (s: string) =>
 			const cp = parseInt(d, 10);
 			return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
 		})
-		.replace(/&quot;/gi, '"')
-		.replace(/&#39;|&apos;/gi, "'")
-		.replace(/&lt;/gi, '<')
-		.replace(/&gt;/gi, '>')
+		.replace(/&([a-z]+);/gi, (m, name: string) => {
+			const low = name.toLowerCase();
+			return low === 'amp' ? m : (NAMED_ENTITIES[low] ?? m);
+		})
 		.replace(/&amp;/gi, '&');
+
+const decodeBasicEntities = decodeHtmlEntities;
 
 export const normalizeSafeUrl = (raw: string, pattern: RegExp = SAFE_HREF): string | null => {
 	const decoded = decodeBasicEntities(raw).replace(/[\u0000-\u001f\u007f]+/g, '').trim();
@@ -301,11 +318,77 @@ export function docToPlainText(src: string): string {
 	if (!t) return '';
 	if (hasDocTabs(t)) return parseDocTabs(t).map((tab) => `${tab.title}\n${docToPlainText(tab.body)}`).join('\n\n').trim();
 	if (!isRichHtml(t)) return t;
-	return t
-		.replace(/<li\b[^>]*data-checked="true"[^>]*>/gi, '\n☑ ').replace(/<li\b[^>]*data-checked="false"[^>]*>/gi, '\n☐ ').replace(/<li\b[^>]*>/gi, '\n• ')
-		.replace(/<br\s*\/?>/gi, '\n').replace(/<hr\s*\/?>/gi, '\n---\n').replace(/<\/(?:p|div|h[1-6]|blockquote|li|ul|ol)>/gi, '\n').replace(/<[^>]+>/g, '')
-		.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-		.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+	return decodeHtmlEntities(
+		t
+			.replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+			.replace(/<li\b[^>]*data-checked="true"[^>]*>\s*(?:<p\b[^>]*>)?/gi, '\n☑ ')
+			.replace(/<li\b[^>]*data-checked="false"[^>]*>\s*(?:<p\b[^>]*>)?/gi, '\n☐ ')
+			.replace(/<li\b[^>]*>\s*(?:<p\b[^>]*>)?/gi, '\n• ')
+			.replace(/<br\s*\/?>/gi, '\n')
+			.replace(/<hr\s*\/?>/gi, '\n\n---\n\n')
+			.replace(/<\/p>\s*<\/li>/gi, '\n')
+			.replace(/<\/(?:p|h[1-6]|blockquote|ul|ol)>/gi, '\n\n')
+			.replace(/<\/(?:div|li)>/gi, '\n')
+			.replace(/<[^>]+>/g, '')
+	)
+		.replace(/[ \t]+\n/g, '\n')
+		.replace(/\n[ \t]+/g, '\n')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
+}
+
+export function htmlToMarkdown(src: string, options?: { plainLinks?: boolean }): string {
+	const t = (src ?? '').trim();
+	if (!t) return '';
+	if (!isRichHtml(t)) return t;
+	const plainLinks = options?.plainLinks ?? false;
+	const inlineText = (raw: string) =>
+		decodeHtmlEntities(
+			raw
+				.replace(/<a\b[^>]*href=(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/gi, (_, h1: string, h2: string, inner: string) => {
+					const label = decodeHtmlEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+					const href = normalizeSafeUrl(h1 ?? h2 ?? '');
+					if (plainLinks || !href || !label || label === href) return label || href || '';
+					return `[${label}](${href})`;
+				})
+				.replace(/<br\s*\/?>/gi, '\n')
+				.replace(/<[^>]+>/g, '')
+		)
+			.replace(/[ \t]+/g, ' ')
+			.trim();
+
+	const converted = t
+		.replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+		.replace(/<!--[\s\S]*?-->/g, '')
+		.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl: string, inner: string) => {
+			const heading = inlineText(inner);
+			return heading ? `\n\n${'#'.repeat(Number(lvl))} ${heading}\n\n` : '\n\n';
+		})
+		.replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi, (_, inner: string) => {
+			const body = htmlToMarkdown(`<p>${inner}</p>`, options);
+			return body ? `\n\n${body.split('\n').map((l) => (l.trim() ? `> ${l}` : '>')).join('\n')}\n\n` : '\n\n';
+		})
+		.replace(/<a\b[^>]*href=(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/gi, (_, h1: string, h2: string, inner: string) => {
+			const label = decodeHtmlEntities(inner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+			const href = normalizeSafeUrl(h1 ?? h2 ?? '');
+			if (plainLinks || !href || !label || label === href) return label || href || '';
+			return `[${label}](${href})`;
+		})
+		.replace(/<li\b[^>]*data-checked="true"[^>]*>\s*(?:<p\b[^>]*>)?/gi, '\n- [x] ')
+		.replace(/<li\b[^>]*data-checked="false"[^>]*>\s*(?:<p\b[^>]*>)?/gi, '\n- [ ] ')
+		.replace(/<li\b[^>]*>\s*(?:<p\b[^>]*>)?/gi, '\n- ')
+		.replace(/<br\s*\/?>/gi, '\n')
+		.replace(/<hr\s*\/?>/gi, '\n\n---\n\n')
+		.replace(/<\/p>\s*<\/li>/gi, '\n')
+		.replace(/<\/(?:p|ul|ol)>/gi, '\n\n')
+		.replace(/<\/(?:div|li)>/gi, '\n')
+		.replace(/<[^>]+>/g, '');
+
+	return decodeHtmlEntities(converted)
+		.replace(/[ \t]+\n/g, '\n')
+		.replace(/\n[ \t]+/g, '\n')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
 }
 
 export type DocTab = { id: string; title: string; body: string };
@@ -345,12 +428,49 @@ export function serializeDocTabs(tabs: DocTab[], forceTabs = false): string {
 		.join('\n\n');
 }
 
-export function docTabsToMarkdown(raw: string): string {
-	if (!hasDocTabs(raw)) return isRichHtml(raw) ? docToPlainText(raw) : raw;
+export function docTabsToMarkdown(raw: string, options?: { plainLinks?: boolean }): string {
+	if (!hasDocTabs(raw)) return isRichHtml(raw) ? htmlToMarkdown(raw, options) : (raw ?? '');
 	return parseDocTabs(raw)
 		.map((t) => {
-			const text = isRichHtml(t.body) ? docToPlainText(t.body) : t.body.trim();
+			const text = isRichHtml(t.body) ? htmlToMarkdown(t.body, options) : t.body.trim();
 			return `## ${t.title}${text ? `\n\n${text}` : ''}`;
 		})
 		.join('\n\n');
+}
+
+export function docToStructuredSections(raw: string): { intro: string[]; sections: { heading: string; paragraphs: string[] }[] } {
+	const normalized = docTabsToMarkdown(raw ?? '', { plainLinks: true }).replace(/\r\n?/g, '\n').trim();
+	if (!normalized) return { intro: [], sections: [] };
+	const intro: string[] = [];
+	const sections: { heading: string; paragraphs: string[] }[] = [];
+	let cur: { heading: string; paragraphs: string[] } | null = null;
+	for (const block of normalized.split(/\n{2,}/)) {
+		const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+		if (!lines.length) continue;
+		if (/^#{1,6}\s+/.test(lines[0])) {
+			cur = { heading: lines[0].replace(/^#{1,6}\s+/, '').trim(), paragraphs: [] };
+			sections.push(cur);
+			const rest = lines.slice(1).join(' ').trim();
+			if (rest) cur.paragraphs.push(rest);
+		} else {
+			(cur ? cur.paragraphs : intro).push(lines.join(' ').trim());
+		}
+	}
+	return { intro, sections };
+}
+
+export function docToParagraphs(raw: string): string[] {
+	const normalized = docTabsToMarkdown(raw ?? '', { plainLinks: true }).replace(/\r\n?/g, '\n').trim();
+	if (!normalized) return [];
+	return normalized
+		.split(/\n{2,}/)
+		.map((b) =>
+			b
+				.split('\n')
+				.map((l) => l.trim().replace(/^#{1,6}\s+/, ''))
+				.filter(Boolean)
+				.join(' ')
+				.trim()
+		)
+		.filter(Boolean);
 }

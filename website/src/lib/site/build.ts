@@ -153,18 +153,81 @@ export function buildContent(input: Partial<Sections>) {
 		count: Number(s.majors?.count) || 0,
 		sample: Array.isArray(s.majors?.sample) ? (s.majors.sample as string[]).filter(Boolean) : []
 	};
+	const decodeEntities = (txt: string) =>
+		txt
+			.replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+			.replace(/&#(\d+);?/g, (_, d: string) => String.fromCodePoint(parseInt(d, 10)))
+			.replace(/&nbsp;/gi, ' ')
+			.replace(/&quot;/gi, '"')
+			.replace(/&apos;|&#39;/gi, "'")
+			.replace(/&mdash;/gi, '—')
+			.replace(/&ndash;/gi, '–')
+			.replace(/&lt;/gi, '<')
+			.replace(/&gt;/gi, '>')
+			.replace(/&amp;/gi, '&');
+	const isHtmlBlock = (txt: string) => /<\/?(?:p|h[1-6]|div|ul|ol|li|blockquote)\b/i.test(txt);
+	const parseHtmlWho = (html: string): { intro: string[]; sections: WhoWeAreSection[] } => {
+		const md = decodeEntities(
+			html
+				.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+				.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, _l, inner: string) => `\n\n## ${inner.replace(/<[^>]+>/g, '').trim()}\n\n`)
+				.replace(/<br\s*\/?>/gi, '\n')
+				.replace(/<\/(?:p|div|li|ul|ol|blockquote)>/gi, '\n\n')
+				.replace(/<[^>]+>/g, '')
+		).trim();
+		const intro: string[] = [];
+		const sections: WhoWeAreSection[] = [];
+		let cur: WhoWeAreSection | null = null;
+		for (const block of md.split(/\n{2,}/)) {
+			const clean = block.replace(/\s+/g, ' ').trim();
+			if (!clean) continue;
+			if (/^##\s+/.test(clean)) {
+				cur = { heading: clean.replace(/^##\s+/, '').trim(), paragraphs: [] };
+				sections.push(cur);
+			} else (cur ? cur.paragraphs : intro).push(clean);
+		}
+		return { intro, sections };
+	};
+	const cleanPlainParagraphs = (list: unknown): string[] => {
+		if (!Array.isArray(list)) return [];
+		const out: string[] = [];
+		for (const item of list) {
+			const raw = String(item ?? '').trim();
+			if (!raw) continue;
+			if (isHtmlBlock(raw)) {
+				const parsed = parseHtmlWho(raw);
+				out.push(...parsed.intro, ...parsed.sections.flatMap((sec) => sec.paragraphs));
+			} else out.push(raw);
+		}
+		return out;
+	};
 	const rawWho = (s.whoWeAre ?? {}) as Partial<WhoWeAre>;
+	const rawIntro = Array.isArray(rawWho.intro) ? rawWho.intro.map(String).filter(Boolean) : [];
+	const rawSections: WhoWeAreSection[] = Array.isArray(rawWho.sections)
+		? rawWho.sections
+				.map((sec) => ({
+					heading: String(sec?.heading ?? '').replace(/<[^>]+>/g, '').trim(),
+					paragraphs: cleanPlainParagraphs(sec?.paragraphs)
+				}))
+				.filter((sec) => sec.heading && sec.paragraphs.length)
+		: [];
+	let whoIntro: string[] = [];
+	let whoSections: WhoWeAreSection[] = [...rawSections];
+	if (rawIntro.some(isHtmlBlock)) {
+		for (const chunk of rawIntro) {
+			if (isHtmlBlock(chunk)) {
+				const parsed = parseHtmlWho(chunk);
+				whoIntro.push(...parsed.intro);
+				if (!rawSections.length) whoSections.push(...parsed.sections);
+			} else whoIntro.push(chunk);
+		}
+	} else {
+		whoIntro = rawIntro;
+	}
 	const whoWeAre: WhoWeAre = {
 		title: String(rawWho.title ?? ''),
-		intro: Array.isArray(rawWho.intro) ? rawWho.intro.map(String).filter(Boolean) : [],
-		sections: Array.isArray(rawWho.sections)
-			? rawWho.sections
-					.map((sec) => ({
-						heading: String(sec?.heading ?? ''),
-						paragraphs: Array.isArray(sec?.paragraphs) ? sec.paragraphs.map(String).filter(Boolean) : []
-					}))
-					.filter((sec) => sec.heading && sec.paragraphs.length)
-			: []
+		intro: whoIntro,
+		sections: whoSections.filter((sec) => sec.heading && sec.paragraphs.length)
 	};
 
 	return {
@@ -194,7 +257,7 @@ export function buildContent(input: Partial<Sections>) {
 		team,
 		project: {
 			...s.project,
-			description: Array.isArray(s.project?.description) ? (s.project.description as unknown[]).map(String).filter(Boolean) : [],
+			description: cleanPlainParagraphs(s.project?.description),
 			repoHref: safeHref(s.project.repoHref)
 		},
 		work: {

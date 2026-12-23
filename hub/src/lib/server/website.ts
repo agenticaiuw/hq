@@ -1,4 +1,5 @@
 import { formatTimeRange } from '../dates.ts';
+import { docToParagraphs, docToPlainText, docToStructuredSections } from '../doc-html.ts';
 import type { Env } from '../types.ts';
 import { all, first, getMeta, setMeta } from './db.ts';
 import { countGroupMembers } from './google-group.ts';
@@ -49,7 +50,7 @@ export async function publishedHubEvents(db: D1Database) {
 	const rows = await all<{ title: string; kind: string; date: string; time: string; end_time: string; location: string; public_summary: string }>(
 		db, "SELECT title, kind, date, time, end_time, location, COALESCE(public_summary, '') AS public_summary FROM meetings WHERE publish_website = 1 ORDER BY date ASC, time ASC LIMIT 40"
 	).catch(() => []);
-	return rows.map((r) => ({ date: r.date, dateEnd: '', time: r.time ? formatTimeRange(r.time, r.end_time) : '', kind: r.kind === 'event' ? 'Event' : 'Meeting', name: r.title, location: r.location, body: r.public_summary.trim() }));
+	return rows.map((r) => ({ date: r.date, dateEnd: '', time: r.time ? formatTimeRange(r.time, r.end_time) : '', kind: r.kind === 'event' ? 'Event' : 'Meeting', name: r.title, location: r.location, body: docToPlainText(r.public_summary) }));
 }
 
 export function discordInviteCode(href: string): string | null {
@@ -112,24 +113,13 @@ const kbBody = (db: D1Database, slug: string) =>
 async function whoWeAreFromKb(db: D1Database) {
 	const row = await kbBody(db, 'what-we-are');
 	if (!row?.body?.trim()) return { title: '', intro: [] as string[], sections: [] as { heading: string; paragraphs: string[] }[] };
-	const intro: string[] = [], sections: { heading: string; paragraphs: string[] }[] = [];
-	let cur: { heading: string; paragraphs: string[] } | null = null;
-	for (const raw of row.body.replace(/\r\n?/g, '\n').split(/\n{2,}/)) {
-		const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
-		if (!lines.length) continue;
-		if (/^##\s+/.test(lines[0])) {
-			cur = { heading: lines[0].replace(/^##\s+/, '').trim(), paragraphs: [] };
-			sections.push(cur);
-			const rest = lines.slice(1).join(' ').trim();
-			if (rest) cur.paragraphs.push(rest);
-		} else (cur ? cur.paragraphs : intro).push(lines.join(' ').trim());
-	}
+	const { intro, sections } = docToStructuredSections(row.body);
 	return { title: row.title.trim(), intro, sections };
 }
 
 async function hiveOverviewFromKb(db: D1Database): Promise<string[]> {
 	const row = await kbBody(db, 'hive');
-	return row?.body?.trim() ? row.body.replace(/\r\n?/g, '\n').split(/\n{2,}/).map((b) => b.split('\n').map((l) => l.trim()).filter(Boolean).join(' ')).filter(Boolean) : [];
+	return row?.body?.trim() ? docToParagraphs(row.body) : [];
 }
 
 export async function siteFeed(db: D1Database, origin = 'https://hub.agenticaiuw.com') {
@@ -182,7 +172,7 @@ export async function siteFeed(db: D1Database, origin = 'https://hub.agenticaiuw
 	sections.board = { ...sections.board, members: boardMembers };
 	if (execTeam) {
 		const execPhotos = photosByTeam.get(execTeam.id) ?? [];
-		(teamItems as Record<string, unknown>[]).unshift({ k: 'exec', team: execTeam.id, name: execTeam.name, short: execTeam.name, line: execTeam.description, heads: boardMembers.length ? boardMembers.map((m) => String(m.name)) : board.map((p) => p.name), leads: [], goals: [], code: [], ...(execPhotos.length ? { photos: execPhotos } : {}) });
+		(teamItems as Record<string, unknown>[]).unshift({ k: 'exec', team: execTeam.id, name: execTeam.name, short: execTeam.name, line: docToPlainText(execTeam.description), heads: boardMembers.length ? boardMembers.map((m) => String(m.name)) : board.map((p) => p.name), leads: [], goals: [], code: [], ...(execPhotos.length ? { photos: execPhotos } : {}) });
 	}
 	const linkedinByName: Record<string, string> = {}, liRe = /^https?:\/\/([a-z0-9-]+\.)?linkedin\.com\//i;
 	for (const r of memberLinks) if (liRe.test(r.linkedin)) linkedinByName[r.name] = r.linkedin;

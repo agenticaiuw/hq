@@ -8,6 +8,7 @@ import { sendMail } from '$lib/server/mail';
 import { nextTeamMeetings } from '$lib/server/meetings';
 import { liveValues } from '$lib/server/website';
 import { addDays, todayIn } from '$lib/dates';
+import { docTabsToMarkdown, docToPlainText } from '$lib/doc-html';
 import { fillLive, hasLive } from '$lib/site';
 import { isExec } from '$lib/perm';
 import type { Env, Member, MeetingRow, TaskRow, Viewer } from '$lib/types';
@@ -19,7 +20,7 @@ const signInAgain = () => json({ error: 'Sign in again.' }, { status: 401 });
 const memberJson = (m: Member) => ({ id: m.id, name: m.name, email: m.email, role: m.role });
 const taskJson = (t: TaskRow, appUrl: string) => ({ id: String(t.id), board: false, title: t.title, details: t.details, due_date: t.due_date, due_time: t.due_time, status: t.status, completed_at: t.completed_at, urgent: !!t.urgent, team: t.team_name, meeting: t.meeting_title, assigned_by: t.assigner_name, url: `${appUrl}/tasks/${t.id}` });
 const boardJson = (b: BoardTask, appUrl: string) => ({ id: BOARD_PREFIX + b.id, board: true, title: b.title, details: b.details, due_date: b.due_date, due_time: '', status: b.status, completed_at: null, urgent: false, team: b.team_name, meeting: null, assigned_by: null, url: appUrl + boardTaskHref(b.id) });
-const meetingJson = (m: MeetingRow, appUrl: string) => ({ id: m.id, kind: m.kind, title: m.title, date: m.date, time: m.time, end_time: m.end_time, location: m.location, doc_url: m.doc_url, agenda: m.agenda, teams: meetingTeams(m).map((t) => t.name), host: m.host_name ?? null, url: `${appUrl}/meetings/${m.id}` });
+const meetingJson = (m: MeetingRow, appUrl: string) => ({ id: m.id, kind: m.kind, title: m.title, date: m.date, time: m.time, end_time: m.end_time, location: m.location, doc_url: m.doc_url, agenda: docToPlainText(m.agenda), teams: meetingTeams(m).map((t) => t.name), host: m.host_name ?? null, url: `${appUrl}/meetings/${m.id}` });
 const MY_MEETINGS = `${MEETING_SELECT} WHERE m.date BETWEEN ?2 AND ?3 AND (m.kind = 'event' OR EXISTS (SELECT 1 FROM members mb WHERE mb.id = ?1 AND ${MEETING_EXPECTED.replaceAll('?1', 'm.id')})) ORDER BY m.date, m.time, m.id`;
 
 async function setBoardStatus(env: Env, v: Viewer, id: string, status: 'done' | 'open') {
@@ -67,7 +68,7 @@ export const GET: RequestHandler = async (e) => {
 		meetings: meetings.map((m) => meetingJson(m, env.APP_URL)),
 		teams: teamRows.map((t) => ({ id: t.id, name: t.name, kind: t.kind, is_member: viewer.teamIds.has(t.id) || (t.kind === 'exec' && isExec(viewer)), meeting: meetingByTeam.get(t.id) ?? '', open_tasks: openCount.get(t.id) ?? 0, members: rosterByTeam.get(t.id) ?? [] })),
 		handbook: kbRows.map((r) => {
-			const raw = r.body?.trim() ?? '', overview = r.team_id != null && !raw.includes(`{{team_overview:${r.team_id}}}`) ? live[`team_overview:${r.team_id}`] ?? '' : '';
+			const raw = docTabsToMarkdown(r.body?.trim() ?? ''), overview = r.team_id != null && !raw.includes(`{{team_overview:${r.team_id}}}`) ? live[`team_overview:${r.team_id}`] ?? '' : '';
 			return { id: r.id, slug: r.slug, title: r.title, area: r.area || 'General', body: [overview, raw ? fillLive(raw, live) : ''].filter(Boolean).join('\n\n'), edited_at: r.edited_at ?? '' };
 		}).filter((d) => d.body.length > 0),
 		people: peopleRows.map((p) => ({ id: p.id, name: p.name, role: p.role, title: p.title, major: p.major, teams: p.teams ?? '' }))

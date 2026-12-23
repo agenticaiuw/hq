@@ -252,21 +252,22 @@ export function valuesFromSections(sections: Record<string, Record<string, unkno
 export type Backlink = { kind: 'meeting' | 'kb'; title: string; subtitle: string; href: string; snippet: string };
 
 export async function backlinksFor(db: D1Database, v: Viewer, targetPath: string, excludeMeetingId?: number): Promise<Backlink[]> {
-	const token = `(${targetPath})`, like = `%${token}%`, exec = isExec(v);
+	const token = `(${targetPath})`, hrefToken = `href="${targetPath}"`, like = `%${token}%`, hrefLike = `%${hrefToken}%`, exec = isExec(v);
 	const [meetings, updates, kbPages] = await Promise.all([
-		all<{ id: number; title: string; date: string; all_leads: number; kind: string; team_name: string | null; agenda: string; notes: string }>(db, `SELECT m.id, m.title, m.date, m.all_leads, m.kind, tm.name AS team_name, m.agenda, m.notes FROM meetings m LEFT JOIN teams tm ON tm.id = m.team_id WHERE (m.agenda LIKE ?2 OR m.notes LIKE ?2) AND ${visible(v, MEETING_VISIBLE)} ORDER BY m.date DESC, m.id DESC LIMIT 20`, v.id, like).catch(() => []),
-		all<{ meeting_id: number; meeting_title: string; meeting_date: string; all_leads: number; kind: string; team_name: string | null; author: string; body: string }>(db, `SELECT m.id AS meeting_id, m.title AS meeting_title, m.date AS meeting_date, m.all_leads, m.kind, tm.name AS team_name, mb.name AS author, u.body FROM meeting_updates u JOIN meetings m ON m.id = u.meeting_id LEFT JOIN teams tm ON tm.id = m.team_id JOIN members mb ON mb.id = u.member_id WHERE u.body LIKE ?2 AND ${visible(v, MEETING_VISIBLE)} ORDER BY m.date DESC, u.updated_at DESC LIMIT 20`, v.id, like).catch(() => []),
-		all<{ slug: string; title: string; area: string; body: string }>(db, "SELECT p.slug, p.title, p.area, (SELECT v.body FROM kb_versions v WHERE v.page_id = p.id ORDER BY v.id DESC LIMIT 1) AS body FROM kb_pages p WHERE p.removed_at = '' AND (p.audience = 'members' OR ?1) AND EXISTS (SELECT 1 FROM kb_versions v WHERE v.page_id = p.id AND v.id = (SELECT MAX(v2.id) FROM kb_versions v2 WHERE v2.page_id = p.id) AND v.body LIKE ?2) ORDER BY p.title LIMIT 15", exec ? 1 : 0, like).catch(() => [])
+		all<{ id: number; title: string; date: string; all_leads: number; kind: string; team_name: string | null; agenda: string; notes: string }>(db, `SELECT m.id, m.title, m.date, m.all_leads, m.kind, tm.name AS team_name, m.agenda, m.notes FROM meetings m LEFT JOIN teams tm ON tm.id = m.team_id WHERE (m.agenda LIKE ?2 OR m.notes LIKE ?2 OR m.agenda LIKE ?3 OR m.notes LIKE ?3) AND ${visible(v, MEETING_VISIBLE)} ORDER BY m.date DESC, m.id DESC LIMIT 20`, v.id, like, hrefLike).catch(() => []),
+		all<{ meeting_id: number; meeting_title: string; meeting_date: string; all_leads: number; kind: string; team_name: string | null; author: string; body: string }>(db, `SELECT m.id AS meeting_id, m.title AS meeting_title, m.date AS meeting_date, m.all_leads, m.kind, tm.name AS team_name, mb.name AS author, u.body FROM meeting_updates u JOIN meetings m ON m.id = u.meeting_id LEFT JOIN teams tm ON tm.id = m.team_id JOIN members mb ON mb.id = u.member_id WHERE (u.body LIKE ?2 OR u.body LIKE ?3) AND ${visible(v, MEETING_VISIBLE)} ORDER BY m.date DESC, u.updated_at DESC LIMIT 20`, v.id, like, hrefLike).catch(() => []),
+		all<{ slug: string; title: string; area: string; body: string }>(db, "SELECT p.slug, p.title, p.area, (SELECT v.body FROM kb_versions v WHERE v.page_id = p.id ORDER BY v.id DESC LIMIT 1) AS body FROM kb_pages p WHERE p.removed_at = '' AND (p.audience = 'members' OR ?1) AND EXISTS (SELECT 1 FROM kb_versions v WHERE v.page_id = p.id AND v.id = (SELECT MAX(v2.id) FROM kb_versions v2 WHERE v2.page_id = p.id) AND (v.body LIKE ?2 OR v.body LIKE ?3)) ORDER BY p.title LIMIT 15", exec ? 1 : 0, like, hrefLike).catch(() => [])
 	]);
 	const labelMt = (title: string, all_leads: number, kind: string, team_name: string | null) =>
 		qualifiedMeetingTitle(title, all_leads ? 'All Leads' : kind === 'event' ? 'Club event' : (team_name ?? ''), !!all_leads);
 	const out: Backlink[] = [], seen = new Set<string>();
+	const matchesTarget = (s: string) => s.includes(token) || s.includes(hrefToken);
 	const extract = (text: string) => {
 		if (isRichHtml(text)) {
-			for (const b of text.split(/<\/(?:p|li|h[1-6]|blockquote|div)>/i)) if (b.includes(token)) { const c = docToPlainText(`${b}</p>`).split('\n')[0]?.trim() ?? ''; if (c) return c; }
+			for (const b of text.split(/<\/(?:p|li|h[1-6]|blockquote|div)>/i)) if (matchesTarget(b)) { const c = docToPlainText(`${b}</p>`).split('\n')[0]?.trim() ?? ''; if (c) return c; }
 			return '';
 		}
-		return text.split(/\r?\n/).map((l) => l.trim()).find((l) => l.includes(token)) ?? '';
+		return text.split(/\r?\n/).map((l) => l.trim()).find((l) => matchesTarget(l)) ?? '';
 	};
 	for (const m of meetings) {
 		if (excludeMeetingId && m.id === excludeMeetingId) continue;
