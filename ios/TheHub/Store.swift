@@ -16,11 +16,28 @@ final class Store: ObservableObject {
     @AppStorage("lastSync") var lastSync = ""
 
     let apple = AppleSync()
-    /// EventKit writes must never overlap.
+    /// EventKit writes must never overlap; concurrent calls coalesce into one follow-up pass.
     private var busy = false
+    private var pendingSync = false
+    private var pendingAnnounce = false
     private var changeTask: Task<Void, Never>?
 
     init() {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--screenshot-logout") {
+            API.shared.token = nil
+            Demo.reset()
+            signedIn = false
+            feed = nil
+        } else if args.contains("--screenshot-demo") {
+            Demo.reset()
+            API.shared.token = Demo.token
+            signedIn = true
+            feed = Demo.feed()
+            lastSync = "Today at 9:41 AM"
+        }
+        #endif
         // Checking a task off in Reminders while the app is open sends it to the hub right away.
         NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: apple.store, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.remindersChanged() }
@@ -43,6 +60,8 @@ final class Store: ObservableObject {
         await API.shared.signOut()
         feed = nil
         lastSync = ""
+        error = nil
+        toast = nil
         signedIn = false
     }
 
@@ -75,24 +94,37 @@ final class Store: ObservableObject {
 
     /// Hub → app, check-offs made in Reminders → hub, then the app → Reminders and Calendar.
     func sync(announce: Bool = false) async {
-        guard signedIn, !busy else { return }
+        guard signedIn else { return }
+        if busy {
+            pendingSync = true
+            pendingAnnounce = pendingAnnounce || announce
+            return
+        }
         busy = true; syncing = true
         defer { busy = false; syncing = false }
-        do {
-            var next = try await API.shared.feed()
-            let checks = remindersOn ? apple.checkedInReminders(next.tasks) : []
-            for c in checks { _ = try? await API.shared.setStatus(task: c.id, done: c.done) }
-            if !checks.isEmpty { next = try await API.shared.feed() }
-            feed = next
-            let summary = try apple.apply(next, reminders: remindersOn, calendar: calendarOn, alerts: alertsOn)
-            lastSync = Date().formatted(date: .abbreviated, time: .shortened)
-            if announce { toast = summary }
-            error = nil
-        } catch APIError.signedOut {
-            signedOutByServer()
-        } catch {
-            if announce || feed == nil { self.error = error.localizedDescription }
-        }
+
+        var shouldAnnounce = announce
+        repeat {
+            pendingSync = false
+            do {
+                var next = try await API.shared.feed()
+                let checks = remindersOn ? apple.checkedInReminders(next.tasks) : []
+                for c in checks { _ = try? await API.shared.setStatus(task: c.id, done: c.done) }
+                if !checks.isEmpty { next = try await API.shared.feed() }
+                feed = next
+                let summary = try apple.apply(next, reminders: remindersOn, calendar: calendarOn, alerts: alertsOn)
+                lastSync = Date().formatted(date: .abbreviated, time: .shortened)
+                if shouldAnnounce { toast = summary }
+                error = nil
+            } catch APIError.signedOut {
+                pendingSync = false
+                signedOutByServer()
+            } catch {
+                if shouldAnnounce || feed == nil { self.error = error.localizedDescription }
+            }
+            shouldAnnounce = pendingAnnounce
+            pendingAnnounce = false
+        } while pendingSync && signedIn
     }
 
     /// Checks the task off (or back on) in the hub, then syncs so Reminders matches.

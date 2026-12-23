@@ -155,16 +155,41 @@ final class AppleSync {
         return parts.isEmpty ? "Up to date" : parts.joined(separator: ", ")
     }
 
-    /// Takes everything the app added out of Reminders and Calendar (on sign-out).
+    /// Takes everything the app added — plus its "The Hub" Reminders list and Calendar — out of Apple apps (on sign-out).
     func removeAll() {
-        for (_, id) in ids {
+        for (key, id) in ids {
+            let isTask = key.hasPrefix("task:")
+            guard isTask ? remindersAllowed : calendarAllowed else { continue }
             guard let item = store.calendarItem(withIdentifier: id) else { continue }
             if let r = item as? EKReminder { try? store.remove(r, commit: false) }
             else if let e = item as? EKEvent { try? store.remove(e, span: .thisEvent, commit: false) }
         }
         try? store.commit()
+
+        if remindersAllowed { removeOwnCalendar(.reminder) }
+        if calendarAllowed { removeOwnCalendar(.event) }
+
         ids = [:]
         wroteDone = [:]
+        UserDefaults.standard.removeObject(forKey: "ek.cal.reminder")
+        UserDefaults.standard.removeObject(forKey: "ek.cal.event")
+    }
+
+    private func removeOwnCalendar(_ type: EKEntityType) {
+        let savedKey = "ek.cal.\(type == .event ? "event" : "reminder")"
+        let defaultId = (type == .event ? store.defaultCalendarForNewEvents : store.defaultCalendarForNewReminders())?.calendarIdentifier
+        var candidates: [EKCalendar] = []
+        if let id = UserDefaults.standard.string(forKey: savedKey), let cal = store.calendar(withIdentifier: id) {
+            candidates.append(cal)
+        }
+        for cal in store.calendars(for: type) where cal.title == AppleSync.name {
+            if !candidates.contains(where: { $0.calendarIdentifier == cal.calendarIdentifier }) {
+                candidates.append(cal)
+            }
+        }
+        for cal in candidates where cal.allowsContentModifications && cal.calendarIdentifier != defaultId {
+            try? store.removeCalendar(cal, commit: true)
+        }
     }
 
     private func notes(_ t: HubTask) -> String {

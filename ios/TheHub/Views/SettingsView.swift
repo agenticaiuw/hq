@@ -17,9 +17,11 @@ struct SettingsView: View {
                             Text(m.email).font(.footnote).foregroundStyle(Theme.muted)
                         }
                         .padding(.vertical, 2)
+                        #if DEBUG
                         if API.shared.server != API.defaultServer {
                             LabeledContent("Server", value: API.shared.server).font(.footnote)
                         }
+                        #endif
                     }
                     .listRowBackground(Theme.surface)
                 }
@@ -60,6 +62,20 @@ struct SettingsView: View {
                     .disabled(store.syncing)
                 } footer: {
                     if !store.lastSync.isEmpty { Text("Last synced \(store.lastSync).") }
+                }
+                .listRowBackground(Theme.surface)
+
+                Section {
+                    Link(destination: API.privacyURL) {
+                        Label("Privacy Policy", systemImage: "hand.raised")
+                    }
+                    Link(destination: API.supportURL) {
+                        Label("Club Website & Support", systemImage: "safari")
+                    }
+                } header: {
+                    Text("About")
+                } footer: {
+                    Text("Accounts are managed on the Agentic AI UW club roster. Ask any exec or reach us through agenticaiuw.com to remove your account and data from the hub.")
                 }
                 .listRowBackground(Theme.surface)
 

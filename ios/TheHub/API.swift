@@ -16,14 +16,45 @@ enum APIError: LocalizedError {
 final class API {
     static let shared = API()
     static let defaultServer = "https://hub.agenticaiuw.com"
+    static let privacyURL = URL(string: "https://hub.agenticaiuw.com/privacy")!
+    static let supportURL = URL(string: "https://agenticaiuw.com")!
 
     var server: String {
-        get { UserDefaults.standard.string(forKey: "server") ?? API.defaultServer }
-        set { UserDefaults.standard.set(newValue, forKey: "server") }
+        get {
+            #if DEBUG
+            let saved = UserDefaults.standard.string(forKey: "server")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return saved.isEmpty ? API.defaultServer : saved
+            #else
+            return API.defaultServer
+            #endif
+        }
+        set {
+            #if DEBUG
+            UserDefaults.standard.set(newValue, forKey: "server")
+            #endif
+        }
     }
+    private var cachedToken: String?
+
+    private init() {
+        cachedToken = Keychain.read("session")
+    }
+
     var token: String? {
-        get { Keychain.read("session") }
-        set { if let newValue { Keychain.write("session", newValue) } else { Keychain.delete("session") } }
+        get {
+            if let cachedToken { return cachedToken }
+            let stored = Keychain.read("session")
+            cachedToken = stored
+            return stored
+        }
+        set {
+            cachedToken = newValue
+            if let newValue {
+                Keychain.write("session", newValue)
+            } else {
+                Keychain.delete("session")
+            }
+        }
     }
 
     private let session: URLSession = {
@@ -58,19 +89,22 @@ final class API {
 
     /// Emails a 6-digit code. Returns the code itself only from a local test hub.
     func sendCode(email: String) async throws -> String? {
-        if email == Demo.email { return Demo.code }
-        let data = try await request("POST", "/api/app/code", body: ["email": email], auth: false)
+        let normalized = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized == Demo.email { return Demo.code }
+        let data = try await request("POST", "/api/app/code", body: ["email": normalized], auth: false)
         return try JSONDecoder().decode(CodeReply.self, from: data).dev_code
     }
 
     func signIn(email: String, code: String) async throws -> SessionReply {
-        if email == Demo.email {
-            guard code == Demo.code else { throw APIError.http(400, "That code didn’t work.") }
+        let normalized = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let digits = code.filter(\.isNumber)
+        if normalized == Demo.email {
+            guard digits == Demo.code else { throw APIError.http(400, "That code didn’t work.") }
             Demo.reset()
             token = Demo.token
             return SessionReply(token: Demo.token, expires_at: "", member: Demo.member)
         }
-        let data = try await request("POST", "/api/app/session", body: ["email": email, "code": code], auth: false)
+        let data = try await request("POST", "/api/app/session", body: ["email": normalized, "code": digits], auth: false)
         let reply = try JSONDecoder().decode(SessionReply.self, from: data)
         token = reply.token
         return reply
@@ -88,7 +122,11 @@ final class API {
     }
 
     func signOut() async {
-        if !Demo.on { _ = try? await request("POST", "/api/app/logout") }
+        if Demo.on {
+            Demo.reset()
+        } else {
+            _ = try? await request("POST", "/api/app/logout")
+        }
         token = nil
     }
 }

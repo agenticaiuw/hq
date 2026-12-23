@@ -26,11 +26,6 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>The Hub adds your club meetings and events to Calendar and keeps them up to date.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>

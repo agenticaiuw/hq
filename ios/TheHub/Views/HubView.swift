@@ -3,7 +3,21 @@ import SwiftUI
 /// Native Hub directory: Teams, Handbook, and People — no webview wrapper.
 struct HubView: View {
     @EnvironmentObject var store: Store
-    @State private var section: SectionKind = .teams
+    @State private var section: SectionKind = HubView.initialSection
+
+    private static var initialSection: SectionKind {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "--screenshot-club-section"), idx + 1 < args.count {
+            switch args[idx + 1].lowercased() {
+            case "handbook": return .handbook
+            case "people": return .people
+            default: return .teams
+            }
+        }
+        #endif
+        return .teams
+    }
     @State private var query = ""
 
     enum SectionKind: String, CaseIterable, Identifiable {
@@ -366,18 +380,21 @@ private struct HandbookDetailView: View {
 private struct MarkdownContentView: View {
     let markdown: String
 
-    private enum Block: Identifiable {
+    private enum Block {
         case heading(level: Int, text: String)
-        case bullet(text: String)
+        case bullet(marker: String, text: String)
+        case quote(text: String)
+        case rule
         case paragraph(text: String)
+    }
 
-        var id: String {
-            switch self {
-            case .heading(let l, let t): return "h\(l):\(t)"
-            case .bullet(let t): return "b:\(t)"
-            case .paragraph(let t): return "p:\(t)"
-            }
-        }
+    private static func numberedItem(_ line: String) -> (String, String)? {
+        guard let dot = line.firstIndex(of: "."), dot != line.startIndex else { return nil }
+        let prefix = line[..<dot]
+        guard prefix.allSatisfy(\.isNumber) else { return nil }
+        let afterDot = line.index(after: dot)
+        guard afterDot < line.endIndex, line[afterDot] == " " else { return nil }
+        return (String(prefix) + ".", String(line[line.index(after: afterDot)...]))
     }
 
     private var blocks: [Block] {
@@ -393,6 +410,9 @@ private struct MarkdownContentView: View {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty {
                 flush()
+            } else if line == "---" || line == "***" {
+                flush()
+                result.append(.rule)
             } else if line.hasPrefix("### ") {
                 flush()
                 result.append(.heading(level: 3, text: String(line.dropFirst(4))))
@@ -404,7 +424,13 @@ private struct MarkdownContentView: View {
                 result.append(.heading(level: 1, text: String(line.dropFirst(2))))
             } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
                 flush()
-                result.append(.bullet(text: String(line.dropFirst(2))))
+                result.append(.bullet(marker: "•", text: String(line.dropFirst(2))))
+            } else if let (num, text) = Self.numberedItem(line) {
+                flush()
+                result.append(.bullet(marker: num, text: text))
+            } else if line.hasPrefix("> ") {
+                flush()
+                result.append(.quote(text: String(line.dropFirst(2))))
             } else {
                 para.append(line)
             }
@@ -422,9 +448,9 @@ private struct MarkdownContentView: View {
                         .font(level == 1 ? .title2.weight(.bold) : level == 2 ? .title3.weight(.bold) : .headline)
                         .foregroundStyle(Theme.fg)
                         .padding(.top, 6)
-                case .bullet(let text):
+                case .bullet(let marker, let text):
                     HStack(alignment: .top, spacing: 8) {
-                        Text("•")
+                        Text(marker)
                             .font(.body.weight(.bold))
                             .foregroundStyle(Theme.accent)
                         inlineText(text)
@@ -432,6 +458,18 @@ private struct MarkdownContentView: View {
                             .foregroundStyle(Theme.fg)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                case .quote(let text):
+                    HStack(alignment: .top, spacing: 10) {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Theme.accent.opacity(0.6))
+                            .frame(width: 3)
+                        inlineText(text)
+                            .font(.body)
+                            .foregroundStyle(Theme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                case .rule:
+                    Divider().overlay(Theme.line).padding(.vertical, 4)
                 case .paragraph(let text):
                     inlineText(text)
                         .font(.body)

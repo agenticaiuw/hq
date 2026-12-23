@@ -18,12 +18,13 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    static func write(_ key: String, _ value: String) {
+    @discardableResult
+    static func write(_ key: String, _ value: String) -> Bool {
         delete(key)
         var q = query(key)
         q[kSecValueData as String] = Data(value.utf8)
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(q as CFDictionary, nil)
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 
     static func delete(_ key: String) {

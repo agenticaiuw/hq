@@ -53,13 +53,37 @@ struct RootView: View {
 
 struct MainTabView: View {
     @EnvironmentObject var store: Store
+    @State private var tab: AppTab = MainTabView.initialTab
+
+    enum AppTab: String {
+        case tasks, meetings, club, settings
+    }
+
+    private static var initialTab: AppTab {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "--screenshot-tab"), idx + 1 < args.count,
+           let parsed = AppTab(rawValue: args[idx + 1]) {
+            return parsed
+        }
+        #endif
+        return .tasks
+    }
 
     var body: some View {
-        TabView {
-            TasksView().tabItem { Label("Tasks", systemImage: "checklist") }
-            MeetingsView().tabItem { Label("Meetings", systemImage: "calendar") }
-            HubView().tabItem { Label("Club", systemImage: "person.3") }
-            SettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
+        TabView(selection: $tab) {
+            TasksView()
+                .tabItem { Label("Tasks", systemImage: "checklist") }
+                .tag(AppTab.tasks)
+            MeetingsView()
+                .tabItem { Label("Meetings", systemImage: "calendar") }
+                .tag(AppTab.meetings)
+            HubView()
+                .tabItem { Label("Club", systemImage: "person.3") }
+                .tag(AppTab.club)
+            SettingsView()
+                .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tag(AppTab.settings)
         }
         .task { if store.feed == nil { await store.sync() } }
     }

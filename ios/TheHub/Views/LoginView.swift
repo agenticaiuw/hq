@@ -8,10 +8,15 @@ struct LoginView: View {
     @State private var sent = false
     @State private var working = false
     @State private var message: String?
+    #if DEBUG
     @State private var server = API.shared.server
     @State private var advanced = false
+    #endif
     @FocusState private var focus: Field?
     enum Field { case email, code }
+
+    private var codeReady: Bool { code.filter(\.isNumber).count >= 6 }
+    private var emailReady: Bool { email.trimmingCharacters(in: .whitespacesAndNewlines).contains("@") }
 
     var body: some View {
         ScrollView {
@@ -36,7 +41,9 @@ struct LoginView: View {
                             .focused($focus, equals: .code)
                             .font(.title2.monospacedDigit())
                             .field()
-                        Text("We sent a code to \(email). It works for 10 minutes.")
+                        Text(email == Demo.email
+                             ? "Demo code filled in. Tap Sign in to explore sample tasks and meetings."
+                             : "We sent a code to \(email). It works for 10 minutes.")
                             .font(.footnote).foregroundStyle(Theme.muted)
                     } else {
                         TextField("you@wisc.edu", text: $email)
@@ -69,8 +76,8 @@ struct LoginView: View {
                     .background(Theme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .foregroundStyle(.white)
                 }
-                .disabled(working || (sent ? code.count < 6 : !email.contains("@")))
-                .opacity(working || (sent ? code.count < 6 : !email.contains("@")) ? 0.6 : 1)
+                .disabled(working || (sent ? !codeReady : !emailReady))
+                .opacity(working || (sent ? !codeReady : !emailReady) ? 0.6 : 1)
 
                 if sent {
                     HStack {
@@ -81,6 +88,7 @@ struct LoginView: View {
                     .font(.footnote.weight(.semibold))
                 }
 
+                #if DEBUG
                 DisclosureGroup("Advanced", isExpanded: $advanced) {
                     VStack(alignment: .leading, spacing: 8) {
                         TextField("Server", text: $server)
@@ -95,17 +103,32 @@ struct LoginView: View {
                 }
                 .font(.footnote)
                 .foregroundStyle(Theme.muted)
+                #endif
+
+                HStack(spacing: 16) {
+                    Link("Privacy Policy", destination: API.privacyURL)
+                    Text("·").foregroundStyle(Theme.muted.opacity(0.6))
+                    Link("Support", destination: API.supportURL)
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.muted)
+                .padding(.top, 8)
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 40)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Theme.bg.ignoresSafeArea())
-        .onAppear { focus = sent ? .code : .email }
+        .onAppear {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--screenshot-logout") { return }
+            #endif
+            focus = sent ? .code : .email
+        }
     }
 
     private func send() async {
-        let e = email.trimmingCharacters(in: .whitespaces).lowercased()
+        let e = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard e.contains("@") else { return }
         working = true; defer { working = false }
         do {

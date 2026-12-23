@@ -179,8 +179,6 @@ struct Empty: View {
     }
 }
 
-extension URL: @retroactive Identifiable { public var id: String { absoluteString } }
-
 extension String {
     var lowercasedFirst: String {
         guard let f = first else { return self }
