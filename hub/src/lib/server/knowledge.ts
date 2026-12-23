@@ -7,13 +7,27 @@ import type { Viewer } from '../types.ts';
 import { all, first, MEETING_VISIBLE, nowIso, run, visible } from './db.ts';
 
 export type Audience = 'members' | 'execs';
-export type KbPage = { id: number; slug: string; title: string; area: string; team_id: number | null; audience: Audience; sort: number; has_social_calendar?: number; created_by?: number | null };
+export type DocKind = 'doc' | 'slides';
+export type KbPage = {
+	id: number;
+	slug: string;
+	title: string;
+	area: string;
+	team_id: number | null;
+	audience: Audience;
+	sort: number;
+	has_social_calendar?: number;
+	created_by?: number | null;
+	doc_kind?: DocKind;
+	owner_team_id?: number | null;
+};
 export type KbVersion = { id: number; body: string; edited_at: string; note: string; name: string | null };
 export type CommitStatus = 'verified' | 'legacy' | 'invalid';
 export type CommitEntry = { id: number; shortHash: string; commitHash: string; parentHash: string; status: CommitStatus; edited_at: string; edited_by: number | null; name: string | null; note: string; added: number; removed: number; hunks: DiffHunk[] };
 export type CommitResult = { ok: true; id: number; commitHash: string } | { ok: false; reason: 'stale' };
 
-const PAGE = 'SELECT id, slug, title, area, team_id, audience, sort, has_social_calendar, created_by FROM kb_pages';
+const PAGE = 'SELECT id, slug, title, area, team_id, audience, sort, has_social_calendar, created_by, doc_kind, owner_team_id FROM kb_pages';
+const PAGE_MID = 'SELECT id, slug, title, area, team_id, audience, sort, has_social_calendar, created_by FROM kb_pages';
 const PAGE_FALLBACK = 'SELECT id, slug, title, area, team_id, audience, sort FROM kb_pages';
 const VERSION = 'SELECT v.id, v.body, v.edited_at, v.note, m.name FROM kb_versions v LEFT JOIN members m ON m.id = v.edited_by';
 const enc = new TextEncoder();
@@ -21,10 +35,35 @@ const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map((b) => b.toString
 
 export const canRead = (v: Viewer, p: Pick<KbPage, 'audience'>) => p.audience === 'members' || isExec(v);
 export const pagesFor = (db: D1Database, v: Viewer) =>
-	all<KbPage & { team_name: string | null; edited_at: string | null }>(db, "SELECT p.id, p.slug, p.title, p.area, p.team_id, p.audience, p.sort, t.name AS team_name, (SELECT max(edited_at) FROM kb_versions WHERE page_id = p.id) AS edited_at FROM kb_pages p LEFT JOIN teams t ON t.id = p.team_id WHERE p.removed_at = '' AND (p.audience = 'members' OR ?1) AND (p.team_id IS NULL OR (t.archived = 0 AND (t.kind != 'exec' OR ?1))) ORDER BY p.sort, p.title", isExec(v) ? 1 : 0);
+	all<KbPage & { team_name: string | null; edited_at: string | null; slide_count?: number }>(
+		db,
+		"SELECT p.id, p.slug, p.title, p.area, p.team_id, p.audience, p.sort, p.doc_kind, p.owner_team_id, t.name AS team_name, (SELECT max(edited_at) FROM kb_versions WHERE page_id = p.id) AS edited_at, (SELECT count(*) FROM meeting_slides WHERE kb_page_id = p.id) AS slide_count FROM kb_pages p LEFT JOIN teams t ON t.id = COALESCE(p.team_id, p.owner_team_id) WHERE p.removed_at = '' AND (p.audience = 'members' OR ?1) AND (p.team_id IS NULL OR (t.archived = 0 AND (t.kind != 'exec' OR ?1))) ORDER BY p.sort, p.title",
+		isExec(v) ? 1 : 0
+	).catch(() =>
+		all<KbPage & { team_name: string | null; edited_at: string | null; slide_count?: number }>(
+			db,
+			"SELECT p.id, p.slug, p.title, p.area, p.team_id, p.audience, p.sort, t.name AS team_name, (SELECT max(edited_at) FROM kb_versions WHERE page_id = p.id) AS edited_at FROM kb_pages p LEFT JOIN teams t ON t.id = p.team_id WHERE p.removed_at = '' AND (p.audience = 'members' OR ?1) AND (p.team_id IS NULL OR (t.archived = 0 AND (t.kind != 'exec' OR ?1))) ORDER BY p.sort, p.title",
+			isExec(v) ? 1 : 0
+		)
+	);
+
+export const teamDocuments = (db: D1Database, v: Viewer, teamId: number) =>
+	all<{ id: number; slug: string; title: string; doc_kind: DocKind; audience: Audience; created_at: string; edited_at: string | null; slide_count: number }>(
+		db,
+		`SELECT p.id, p.slug, p.title, COALESCE(p.doc_kind, 'doc') AS doc_kind, p.audience, p.created_at,
+		        (SELECT max(edited_at) FROM kb_versions WHERE page_id = p.id) AS edited_at,
+		        (SELECT count(*) FROM meeting_slides WHERE kb_page_id = p.id) AS slide_count
+		 FROM kb_pages p
+		 WHERE p.owner_team_id = ?1 AND p.removed_at = '' AND (p.audience = 'members' OR ?2)
+		 ORDER BY COALESCE((SELECT max(edited_at) FROM kb_versions WHERE page_id = p.id), p.created_at) DESC, p.title COLLATE NOCASE`,
+		teamId,
+		isExec(v) ? 1 : 0
+	).catch(() => []);
 
 const pageWhere = (db: D1Database, col: string, val: string | number) =>
-	first<KbPage>(db, `${PAGE} WHERE ${col} = ? AND removed_at = ''`, val).catch(() => first<KbPage>(db, `${PAGE_FALLBACK} WHERE ${col} = ? AND removed_at = ''`, val));
+	first<KbPage>(db, `${PAGE} WHERE ${col} = ? AND removed_at = ''`, val)
+		.catch(() => first<KbPage>(db, `${PAGE_MID} WHERE ${col} = ? AND removed_at = ''`, val))
+		.catch(() => first<KbPage>(db, `${PAGE_FALLBACK} WHERE ${col} = ? AND removed_at = ''`, val));
 export const pageBySlug = (db: D1Database, slug: string) => pageWhere(db, 'slug', slug);
 export const teamPage = (db: D1Database, teamId: number) => pageWhere(db, 'team_id', teamId);
 
@@ -33,10 +72,11 @@ export const socialCalendarSlug = async (db: D1Database) =>
 export const latestVersion = (db: D1Database, pageId: number) => first<KbVersion>(db, `${VERSION} WHERE v.page_id = ? ORDER BY v.id DESC LIMIT 1`, pageId);
 export const versionById = (db: D1Database, pageId: number, id: number) => first<KbVersion>(db, `${VERSION} WHERE v.page_id = ? AND v.id = ?`, pageId, id);
 
-export async function canEdit(db: D1Database, v: Viewer, p: Pick<KbPage, 'team_id' | 'audience' | 'created_by'>) {
+export async function canEdit(db: D1Database, v: Viewer, p: Pick<KbPage, 'team_id' | 'audience' | 'created_by' | 'owner_team_id'>) {
 	if (isExec(v)) return true;
 	if (p.audience !== 'members') return false;
 	if (p.created_by != null && p.created_by === v.id) return true;
+	if (p.owner_team_id != null && (v.teamIds.has(p.owner_team_id) || v.leadOf.has(p.owner_team_id))) return true;
 	if (p.team_id == null) return false;
 	if (v.leadOf.has(p.team_id)) return true;
 	if (v.canManagePageTeamIds) return v.canManagePageTeamIds.has(p.team_id);
@@ -53,11 +93,32 @@ export async function freeSlug(db: D1Database, title: string) {
 	}
 }
 
-export async function createPage(db: D1Database, v: Viewer, page: { title: string; area: string; audience: Audience; team_id?: number | null; body?: string }) {
+export async function createPage(
+	db: D1Database,
+	v: Viewer,
+	page: { title: string; area: string; audience: Audience; team_id?: number | null; owner_team_id?: number | null; doc_kind?: DocKind; body?: string }
+) {
 	const slug = await freeSlug(db, page.title);
 	const sort = (await first<{ n: number }>(db, 'SELECT coalesce(max(sort), 0) + 10 AS n FROM kb_pages'))?.n ?? 10;
-	const res = await run(db, 'INSERT INTO kb_pages (slug, title, area, team_id, audience, sort, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)', slug, page.title, page.area, page.team_id ?? null, page.audience, sort, v.id);
-	if (page.body) await run(db, 'INSERT INTO kb_versions (page_id, body, edited_by) VALUES (?, ?, ?)', res.meta.last_row_id, page.body, v.id);
+	const docKind: DocKind = page.doc_kind === 'slides' ? 'slides' : 'doc';
+	const ownerTeamId = page.owner_team_id ?? null;
+	let pageId = 0;
+	try {
+		const res = await run(
+			db,
+			'INSERT INTO kb_pages (slug, title, area, team_id, audience, sort, created_by, doc_kind, owner_team_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+			slug, page.title, page.area, page.team_id ?? null, page.audience, sort, v.id, docKind, ownerTeamId
+		);
+		pageId = Number(res.meta.last_row_id ?? 0);
+	} catch {
+		const res = await run(
+			db,
+			'INSERT INTO kb_pages (slug, title, area, team_id, audience, sort, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
+			slug, page.title, page.area, page.team_id ?? null, page.audience, sort, v.id
+		);
+		pageId = Number(res.meta.last_row_id ?? 0);
+	}
+	if (page.body && pageId) await run(db, 'INSERT INTO kb_versions (page_id, body, edited_by) VALUES (?, ?, ?)', pageId, page.body, v.id);
 	return slug;
 }
 

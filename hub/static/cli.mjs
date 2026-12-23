@@ -140,6 +140,10 @@ Shortcuts:
   hub team <id>
   hub people [--q <text>]
   hub kb [slug]
+  hub kb new --title <text> [--slides] [--team <id>] [--area <name>] [--execs]
+  hub slides <slug|meeting_id>
+  hub slides add <slug|meeting_id> --title <text> [--kind title|article|image|video|embed] [--subtitle <text>] [--url <url>]
+  hub slides delete <slug|meeting_id> <slide_id>
   hub announcements [--team <id>]
   hub announcement new --title <text> --body <text> [--team <id>] [--discord] [--pin]
   hub announcement <id> | discord <id>
@@ -377,15 +381,58 @@ async function main() {
 	}
 	if (cmd === 'kb') {
 		const slug = pos[1];
+		if (slug === 'new') {
+			if (!flags.title) die('Usage: hub kb new --title <text> [--slides] [--team <id>] [--area <name>] [--execs]');
+			const res = await callTool('create_knowledge_page', {
+				title: String(flags.title),
+				doc_kind: flags.slides ? 'slides' : 'doc',
+				...(typeof flags.area === 'string' ? { area: flags.area } : {}),
+				...(flags.team ? { team_id: Number(flags.team) } : {}),
+				...(flags.execs ? { audience: 'execs' } : {})
+			});
+			return printOut(res, asJson);
+		}
 		if (!slug) {
 			const res = await callTool('list_knowledge');
 			if (asJson) return printOut(res, true);
-			for (const p of res.pages || []) console.log(`${p.slug.padEnd(28)} ${p.title} (${p.section})`);
+			for (const p of res.pages || []) console.log(`${p.slug.padEnd(28)} ${p.title}${p.doc_kind === 'slides' ? ' [Slides]' : ''} (${p.section})`);
 			return;
 		}
 		const res = await callTool('get_knowledge', { slug });
 		if (asJson) return printOut(res, true);
+		if (res.doc_kind === 'slides') {
+			console.log(`# ${res.title} (${(res.slides || []).length} slides)`);
+			for (const [i, sl] of (res.slides || []).entries()) console.log(`${i + 1}. [${sl.kind}] ${sl.title} (${sl.id})`);
+			return;
+		}
 		console.log(`# ${res.title}\n\n${res.body}`);
+		return;
+	}
+	if (cmd === 'slides') {
+		const sub = pos[1];
+		const targetArgs = (t) => (/^\d+$/.test(t || '') ? { meeting_id: Number(t) } : { slug: t });
+		if (sub === 'add') {
+			const target = pos[2];
+			if (!target || !flags.title) die('Usage: hub slides add <slug|meeting_id> --title <text> [--kind title|article|image|video|embed] [--subtitle <text>] [--url <url>]');
+			const res = await callTool('create_slide', {
+				...targetArgs(target),
+				title: String(flags.title),
+				...(typeof flags.kind === 'string' ? { kind: flags.kind } : {}),
+				...(typeof flags.subtitle === 'string' ? { subtitle: flags.subtitle } : {}),
+				...(typeof flags.url === 'string' ? { source_url: flags.url } : {}),
+				...(typeof flags.body === 'string' ? { body_html: flags.body } : {})
+			});
+			return printOut(res, asJson);
+		}
+		if (sub === 'delete') {
+			const target = pos[2], id = pos[3];
+			if (!target || !id) die('Usage: hub slides delete <slug|meeting_id> <slide_id>');
+			return printOut(await callTool('delete_slide', { ...targetArgs(target), id }), asJson);
+		}
+		if (!sub) die('Usage: hub slides <slug|meeting_id>');
+		const res = await callTool('list_slides', targetArgs(sub));
+		if (asJson) return printOut(res, true);
+		for (const [i, sl] of (res.slides || []).entries()) console.log(`${i + 1}. [${sl.kind}] ${sl.title} (${sl.id})`);
 		return;
 	}
 	if (cmd === 'contacts') {

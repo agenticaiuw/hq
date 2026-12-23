@@ -3,6 +3,7 @@
 	import BoardTaskList from '$lib/components/BoardTaskList.svelte';
 	import Field from '$lib/components/Field.svelte';
 	import MeetingList from '$lib/components/MeetingList.svelte';
+	import NewDocumentDialog from '$lib/components/NewDocumentDialog.svelte';
 	import PageHead from '$lib/components/PageHead.svelte';
 	import TaskList from '$lib/components/TaskList.svelte';
 	import { formatDate, formatTimeRange } from '$lib/dates';
@@ -35,25 +36,7 @@
 	{/snippet}
 </PageHead>
 
-<dialog id="new-doc" class="members-dialog" aria-labelledby="new-doc-title" use:backdropClose>
-	<div class="members-dialog-content stack">
-		<header>
-			<h2 id="new-doc-title">New document</h2>
-			<form method="dialog"><button class="btn small">Close</button></form>
-		</header>
-		<form class="stack" method="post" action="/handbook?/create">
-			<Field label="Title"><input name="title" maxlength={120} required placeholder="Document title" /></Field>
-			<Field label="Section">
-				<input name="area" maxlength={60} list="home-kb-areas" value={data.kbAreas[0] ?? 'Project & teams'} />
-				<datalist id="home-kb-areas">{#each data.kbAreas as a}<option value={a}></option>{/each}</datalist>
-			</Field>
-			{#if isExec(v)}
-				<Field label="Access"><select name="audience"><option value="members">Every member</option><option value="execs">Execs only</option></select></Field>
-			{/if}
-			<div><button class="btn primary">Create</button></div>
-		</form>
-	</div>
-</dialog>
+<NewDocumentDialog id="new-doc" kbAreas={data.kbAreas} showAccess={isExec(v)} />
 
 {#if data.liveMeetings.length > 0}
 	<div class="stack" style="margin-bottom: 24px;">
@@ -169,7 +152,7 @@
 				{v.available_hours == null ? 'Set' : 'Change'}
 			</button>
 		</p>
-		<dialog id="edit-availability" class="members-dialog" aria-labelledby="edit-availability-title">
+		<dialog id="edit-availability" class="members-dialog" aria-labelledby="edit-availability-title" use:backdropClose>
 			<div class="members-dialog-content stack">
 				<header>
 					<h2 id="edit-availability-title">Weekly hours</h2>

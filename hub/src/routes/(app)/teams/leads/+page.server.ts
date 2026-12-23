@@ -3,6 +3,7 @@ import { addDays } from '$lib/dates';
 import { isExec } from '$lib/perm';
 import { all, groupStats, MEETING_SELECT, TASK_SELECT } from '$lib/server/db';
 import { listVisibleDecisions } from '$lib/server/decisions';
+import { loadKbConfig } from '$lib/server/kb-structure';
 import { backlinksFor, canEdit, commitLog, latestVersion, pageBySlug, valuesFromSections } from '$lib/server/knowledge';
 import { clubNow, notOver } from '$lib/server/meetings';
 import { ALL_LEADS_PATH, ALL_LEADS_SLUG, allLeadsRoster, onAllLeads, type TeamPageData, type TeamTab } from '$lib/server/teams';
@@ -23,7 +24,7 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 	const hasLib = ['library_type', 'library_person', 'library_creator', 'library_meeting', 'library_group'].some((k) => q(k));
 	const tab: TeamTab = LEADS_TABS.includes(reqTab) ? reqTab : hasLib ? 'files' : 'docs';
 
-	const [upcoming, recent, everyDay, rawRoster, page, decisions, library, backlinks] = await Promise.all([
+	const [upcoming, recent, everyDay, rawRoster, page, decisions, library, backlinks, kbConfig] = await Promise.all([
 		all<MeetingRow>(db, `${MEETING_SELECT} WHERE m.all_leads = 1 AND ${notOver('m', '?1', '?2')} ORDER BY m.date, m.time LIMIT 10`, today, nowTime),
 		all<MeetingRow>(db, `${MEETING_SELECT} WHERE m.all_leads = 1 AND NOT ${notOver('m', '?1', '?2')} ORDER BY m.date DESC, m.time DESC LIMIT 5`, today, nowTime),
 		all<TaskRow>(db, `${TASK_SELECT} WHERE t.meeting_id IN (SELECT id FROM meetings WHERE all_leads = 1) AND (t.status = 'open' OR t.completed_at >= ?1) ORDER BY t.due_date, t.id LIMIT 300`, addDays(today, -30)),
@@ -36,7 +37,8 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 			 UNION ALL SELECT l.id, m.id, m.title, m.created_by, creator.name, l.author_id, author.name, l.name, l.name, l.url FROM meeting_library_links l JOIN meetings m ON m.id = l.meeting_id LEFT JOIN members creator ON creator.id = m.created_by LEFT JOIN members author ON author.id = l.author_id WHERE l.removed = 0 AND m.all_leads = 1
 			 ORDER BY 3 COLLATE NOCASE, 8 COLLATE NOCASE`
 		).catch(() => []),
-		backlinksFor(db, v, ALL_LEADS_PATH)
+		backlinksFor(db, v, ALL_LEADS_PATH),
+		loadKbConfig(db).catch(() => null)
 	]);
 
 	const legacy = foldDaily(everyDay);
@@ -67,7 +69,7 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 			: null,
 		members, availablePeople: [], canAddMember: false, subteams: [], selected: null, selectedIds: [], subRoster: [],
 		editable: false, manager: isExec(v), canCreate: false, canUploadFile: false, onTeam: true,
-		tasks: [], legacy, groups, teamFiles: [], teamFolders: [], activeFolder: '', library,
+		tasks: [], legacy, groups, teamFiles: [], teamFolders: [], activeFolder: '', library, teamDocs: [], kbAreas: kbConfig?.sectionOrder ?? ['Project & teams'],
 		libraryFilters: { type: q('library_type'), person: q('library_person'), creator: q('library_creator'), meeting: q('library_meeting'), group: q('library_group') },
 		upcoming, recent, decisions, githubItems: [], contacts: null, clubNeedsSurvey: null, signups: [], resources: [],
 		due: addDays(today, 7), assignedPeople: new Set(), assignedSubteams: new Set()

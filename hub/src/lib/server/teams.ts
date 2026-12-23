@@ -10,7 +10,8 @@ import { activeDecisionsForTeam } from './decisions.ts';
 import { teamGithubItems } from './integrations.ts';
 import { canRemoveFile, type ClubFile } from './files.ts';
 import { id, isEmail, isHttpUrl } from './form.ts';
-import { canEdit as canEditPage, canRead, commitLog, latestVersion, teamPage, valuesFromSections } from './knowledge.ts';
+import { loadKbConfig } from './kb-structure.ts';
+import { canEdit as canEditPage, canRead, commitLog, latestVersion, teamDocuments, teamPage, valuesFromSections } from './knowledge.ts';
 import { clubNow, MEETING_HOME_SELECT, notOver } from './meetings.ts';
 import { contactsSection } from './outreach.ts';
 import { boardTasks } from './tasks.ts';
@@ -279,7 +280,7 @@ export async function loadTeamPage(env: Env, v: Viewer, url: URL, teamParam: str
 	const isBusinessTeam = team.is_business !== undefined ? !!team.is_business : team.name === BUSINESS_TEAM;
 	const showClubNeeds = !selected && (team.kind === 'exec' || isBusinessTeam), canSeeBusinessTools = canRunBusiness(v);
 
-	const [tasks, everyDay, subRoster, library, upcoming, recent, contacts, signups, rawTeamFiles, rawTeamFolders, availablePeople, clubNeedsRow, clubNeedsForm, decisions, githubItems, about] = await Promise.all([
+	const [tasks, everyDay, subRoster, library, upcoming, recent, contacts, signups, rawTeamFiles, rawTeamFolders, availablePeople, clubNeedsRow, clubNeedsForm, decisions, githubItems, about, teamDocs, kbConfig] = await Promise.all([
 		boardTasks(db, v.id, { team: team.id, subteams: selectedIds }),
 		selectedIds.length ? Promise.resolve([]) : all<TaskRow>(db, `${TASK_SELECT} WHERE ${TASK_ON_TEAM(2)} AND ${canSee(v, TASK_VISIBLE)} AND COALESCE(t.club_needs_form, 0) = 0 AND (t.status = 'open' OR t.completed_at >= ?3) ORDER BY t.due_date, t.id LIMIT 300`, v.id, team.id, addDays(today, -30)),
 		all<{ subteam_id: number; member_id: number }>(db, 'SELECT subteam_id, member_id FROM subteam_members WHERE team_id = ?', team.id),
@@ -295,7 +296,9 @@ export async function loadTeamPage(env: Env, v: Viewer, url: URL, teamParam: str
 		showClubNeeds ? loadClubNeedsForm(db) : Promise.resolve(null),
 		selected ? Promise.resolve([]) : activeDecisionsForTeam(db, v, team.id),
 		selected ? Promise.resolve([]) : teamGithubItems(db, team.id, 6),
-		selected ? Promise.resolve(null) : teamAbout(env, v, team)
+		selected ? Promise.resolve(null) : teamAbout(env, v, team),
+		selected ? Promise.resolve([]) : teamDocuments(db, v, team.id),
+		selected ? Promise.resolve(null) : loadKbConfig(db).catch(() => null)
 	]);
 
 	const legacy = foldDaily(everyDay), q = (key: string) => url.searchParams.get(key) ?? '', requestedTab = q('tab') as TeamTab;
@@ -318,6 +321,7 @@ export async function loadTeamPage(env: Env, v: Viewer, url: URL, teamParam: str
 		canCreate: !team.archived && !selected?.archived && (isExec(v) || v.teamIds.has(team.id)), canUploadFile,
 		onTeam: !selected && !team.archived && (team.kind === 'exec' || v.teamIds.has(team.id)),
 		tasks, legacy, groups, teamFiles, teamFolders, activeFolder: teamFolders.includes(activeFolder) ? activeFolder : '', library,
+		teamDocs, kbAreas: kbConfig?.sectionOrder ?? ['Project & teams'],
 		libraryFilters: { type: q('library_type'), person: q('library_person'), creator: q('library_creator'), meeting: q('library_meeting'), group: q('library_group') },
 		upcoming, recent, decisions, githubItems, contacts,
 		clubNeedsSurvey: showClubNeeds ? { title: clubNeedsForm?.title ?? 'Club Needs Survey', responseCount: canSeeBusinessTools ? (clubNeedsRow?.n ?? 0) : null } : null,

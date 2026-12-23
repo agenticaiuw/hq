@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { backdropClose, opensDialog } from '$lib/actions.js';
-	import Field from '$lib/components/Field.svelte';
+	import { opensDialog } from '$lib/actions.js';
 	import KbLayoutEditor from '$lib/components/KbLayoutEditor.svelte';
+	import NewDocumentDialog from '$lib/components/NewDocumentDialog.svelte';
 	import PageHead from '$lib/components/PageHead.svelte';
 	import { formatDate, formatTimestamp } from '$lib/dates';
 	import { formatVoteSummary, isPastDecision, isReviewDue, scopeLabel, statusLabel, type DecisionScope } from '$lib/decisions';
@@ -104,17 +104,7 @@
 		</ul>
 	{/if}
 {:else}
-	<dialog id="new-kb-doc" class="members-dialog" aria-labelledby="new-kb-doc-title" use:backdropClose>
-		<div class="members-dialog-content stack">
-			<header><h2 id="new-kb-doc-title">New document</h2><form method="dialog"><button class="btn small">Close</button></form></header>
-			<form method="post" action="?/create" class="stack">
-				<Field label="Title"><input name="title" maxlength={120} required placeholder="Document title" /></Field>
-				<Field label={t.sectionLabel}><input name="area" maxlength={60} list="kb-areas" value={data.areas[0]?.name ?? 'Project & teams'} /><datalist id="kb-areas">{#each data.areas as a}<option value={a.name}></option>{/each}</datalist></Field>
-				{#if exec}<Field label="Access"><select name="audience"><option value="members">Every member</option><option value="execs">Execs only</option></select></Field>{/if}
-				<div><button class="btn primary">Create</button></div>
-			</form>
-		</div>
-	</dialog>
+	<NewDocumentDialog id="new-kb-doc" kbAreas={data.areas.map((a) => a.name)} showAccess={exec} sectionLabel={t.sectionLabel} />
 
 	{#if editingLayout && data.structure}
 		<KbLayoutEditor doc={data.structure} base={data.structureBase} errors={form?.layoutErrors ?? []} draft={form?.layoutDraft ?? null} draftNote={form?.layoutNote ?? ''} />
@@ -125,10 +115,11 @@
 				{#if area.description}<p class="hint kb-area-desc">{area.description}</p>{/if}
 				<ul class="kb-list">
 					{#each area.pages as p (p.id)}
-						{@const meta = [p.published ? 'On the website' : '', p.audience === 'execs' ? 'Execs only' : ''].filter(Boolean).join(' · ')}
 						<li>
 							<a href="/handbook/{p.slug}">{p.title}</a>
-							{#if meta}<span class="hint">{meta}</span>{/if}
+							{#if p.doc_kind === 'slides'}<span class="pill">{p.slide_count ? `${p.slide_count} ${p.slide_count === 1 ? 'slide' : 'slides'}` : 'Slides'}</span>{/if}
+							{#if p.published}<span class="hint">On the website</span>{/if}
+							{#if p.audience === 'execs'}<span class="hint">Execs only</span>{/if}
 						</li>
 					{/each}
 				</ul>

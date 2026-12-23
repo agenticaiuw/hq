@@ -1,16 +1,16 @@
 <script lang="ts">
-	import {
-		formatBytes,
-		formatDuration,
-		type CallPeerSummary,
-		type ChatMsg,
-		type DeckSyncState,
-		type MeetingSlide,
-		type MeetPoll,
-		type MeetPollKind,
-		type RecordingSession,
-		type SlideKind
-	} from '$lib/meet';
+	import SlideDeckPanel from '$lib/components/slides/SlideDeckPanel.svelte';
+import {
+	formatBytes,
+	formatDuration,
+	type CallPeerSummary,
+	type ChatMsg,
+	type DeckSyncState,
+	type MeetingSlide,
+	type MeetPoll,
+	type MeetPollKind,
+	type RecordingSession
+} from '$lib/meet';
 	import { esc } from '$lib/ui';
 
 	export type DrawerTab = 'agenda' | 'votes' | 'slides' | 'people' | 'chat' | 'recordings';
@@ -74,15 +74,6 @@
 	} = $props();
 
 	let adding = $state(false);
-	let kind = $state<SlideKind>('article');
-	let title = $state('');
-	let sourceUrl = $state('');
-	let sourceLabel = $state('');
-	let bodyText = $state('');
-	let mediaKey = $state('');
-	let mediaType = $state('');
-	let busy = $state(false);
-	let formErr = $state('');
 	let chatInput = $state('');
 	let copied = $state<'member' | 'guest' | null>(null);
 	let previewTrackId = $state<string | null>(null);
@@ -109,138 +100,6 @@
 	let answerDrafts = $state<Record<string, string>>({});
 
 	const qStr = $derived(guestToken ? `?k=${encodeURIComponent(guestToken)}` : '');
-
-	function resetForm() {
-		title = '';
-		sourceUrl = '';
-		sourceLabel = '';
-		bodyText = '';
-		mediaKey = '';
-		mediaType = '';
-		formErr = '';
-		adding = false;
-	}
-
-	async function importArticleUrl() {
-		if (!sourceUrl.trim()) return;
-		busy = true;
-		formErr = '';
-		try {
-			const res = await fetch(`/meet/${meetingId}/slides${qStr}`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'fetch_article', url: sourceUrl.trim() })
-			});
-			const data = (await res.json()) as { ok?: boolean; article?: { title: string; source_label: string; source_url: string; body_html: string }; error?: string };
-			if (!res.ok || !data.article) throw new Error(data.error || 'Import failed');
-			title = data.article.title;
-			sourceLabel = data.article.source_label;
-			sourceUrl = data.article.source_url;
-			bodyText = data.article.body_html;
-		} catch (e) {
-			formErr = e instanceof Error ? e.message : 'Import failed';
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function uploadMedia(ev: Event) {
-		const input = ev.currentTarget as HTMLInputElement;
-		const file = input.files?.[0];
-		if (!file) return;
-		busy = true;
-		formErr = '';
-		try {
-			const fd = new FormData();
-			fd.set('file', file);
-			const res = await fetch(`/meet/${meetingId}/media${qStr}`, { method: 'POST', body: fd });
-			const data = (await res.json()) as { ok?: boolean; key?: string; mediaType?: string; error?: string };
-			if (!res.ok || !data.key) throw new Error(data.error || 'Upload failed');
-			mediaKey = data.key;
-			mediaType = data.mediaType ?? file.type;
-			if (!title.trim()) title = file.name.replace(/\.[^.]+$/, '');
-		} catch (e) {
-			formErr = e instanceof Error ? e.message : 'Upload failed';
-		} finally {
-			busy = false;
-			input.value = '';
-		}
-	}
-
-	async function saveSlide(ev: SubmitEvent) {
-		ev.preventDefault();
-		if (!title.trim() && !mediaKey && !sourceUrl.trim()) {
-			formErr = 'Add a URL or file.';
-			return;
-		}
-		busy = true;
-		formErr = '';
-		try {
-			const body_html =
-				kind === 'article' && bodyText.trim() && !/^\s*</.test(bodyText)
-					? bodyText
-							.split(/\n{2,}/)
-							.map((p) => `<p>${esc(p.trim()).replace(/\n/g, '<br>')}</p>`)
-							.join('')
-					: bodyText;
-			let autoLabel = sourceLabel.trim();
-			if (!autoLabel && sourceUrl.trim()) {
-				try { autoLabel = new URL(sourceUrl.trim()).hostname.replace(/^www\./, ''); } catch {}
-			}
-			const res = await fetch(`/meet/${meetingId}/slides${qStr}`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					action: 'create',
-					kind,
-					title: title.trim() || autoLabel || 'Source',
-					subtitle: '',
-					body_html,
-					source_url: sourceUrl.trim(),
-					source_label: autoLabel,
-					media_key: mediaKey,
-					media_type: mediaType,
-					meta: {}
-				})
-			});
-			const data = (await res.json()) as { ok?: boolean; slides?: MeetingSlide[]; error?: string };
-			if (!res.ok || !data.slides) throw new Error(data.error || 'Save failed');
-			onSlidesChanged(data.slides);
-			resetForm();
-		} catch (e) {
-			formErr = e instanceof Error ? e.message : 'Save failed';
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function moveSlide(index: number, delta: -1 | 1) {
-		const target = index + delta;
-		if (target < 0 || target >= slides.length) return;
-		const order = slides.map((s) => s.id);
-		[order[index], order[target]] = [order[target], order[index]];
-		const res = await fetch(`/meet/${meetingId}/slides${qStr}`, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ action: 'reorder', order })
-		});
-		if (res.ok) {
-			const data = (await res.json()) as { slides?: MeetingSlide[] };
-			if (data.slides) onSlidesChanged(data.slides);
-		}
-	}
-
-	async function removeSlide(id: string) {
-		const res = await fetch(`/meet/${meetingId}/slides${qStr}`, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ action: 'delete', id })
-		});
-		if (res.ok) {
-			const data = (await res.json()) as { slides?: MeetingSlide[] };
-			if (data.slides) onSlidesChanged(data.slides);
-		}
-	}
 
 	async function deleteSession(sessionId: string) {
 		const res = await fetch(`/meet/${meetingId}/recordings`, {
@@ -383,8 +242,6 @@
 		chatInput = '';
 	}
 
-	const kindLabel = (k: SlideKind) =>
-		k === 'article' ? 'Article' : k === 'video' ? 'Video' : k === 'image' ? 'Image' : k === 'embed' ? 'X / Embed' : 'Slide';
 	const trackBadge = (k: string) =>
 		k === 'camera' ? 'Cam ISO' : k === 'presentation' ? 'Slides ISO' : k === 'mix_audio' ? 'Audio Mix' : 'Program';
 	const voteLabel = (opt: string) => (opt === 'up' ? '👍 Agree' : opt === 'sideways' ? '✊ Neutral' : opt === 'down' ? '👎 Disagree' : opt);
@@ -544,75 +401,22 @@
 			{/if}
 
 		{:else if tab === 'slides'}
-			{#if adding && (canManage || canAddSlides)}
-				<form class="slide-form" onsubmit={saveSlide}>
-					<div class="seg-row cols-4" role="group" aria-label="Source type">
-						{#each [['article', 'Article'], ['embed', 'X / Link'], ['video', 'Video'], ['image', 'Image']] as [v, label]}
-							<button type="button" class:active={kind === v} onclick={() => (kind = v as SlideKind)}>{label}</button>
-						{/each}
-					</div>
-
-					{#if kind === 'article'}
-						<div class="import-row">
-							<input type="url" bind:value={sourceUrl} placeholder="Article URL" />
-							<button type="button" class="drawer-mini-btn" disabled={busy || !sourceUrl.trim()} onclick={importArticleUrl}>{busy ? '…' : 'Import'}</button>
-						</div>
-					{:else if kind === 'video' || kind === 'image'}
-						<label class="upload-drop">
-							<input type="file" accept={kind === 'video' ? 'video/mp4,video/webm,video/quicktime' : 'image/png,image/jpeg,image/webp,image/gif'} onchange={uploadMedia} />
-							<span>{mediaKey ? 'Uploaded ✓' : `Upload ${kind}`}</span>
-						</label>
-						<input type="url" bind:value={sourceUrl} placeholder={kind === 'video' ? 'Or video / YouTube URL' : 'Or image URL'} />
-					{:else if kind === 'embed'}
-						<input type="url" bind:value={sourceUrl} placeholder="X post or HTTPS URL" required />
-					{/if}
-
-					<input type="text" bind:value={title} placeholder="Label (optional)" />
-
-					{#if kind === 'article'}
-						<textarea rows="4" bind:value={bodyText} placeholder="Article content"></textarea>
-					{/if}
-
-					{#if formErr}<p class="form-err">{formErr}</p>{/if}
-					<div class="form-actions">
-						<button type="submit" class="btn-solid" disabled={busy}>{busy ? 'Saving…' : 'Add to deck'}</button>
-					</div>
-				</form>
-			{/if}
-
-			{#if slides.length}
-				{#if !inLobby}
-					<div class="deck-cta-row">
-						{#if deck.active}
-							<button type="button" class="drawer-mini-btn danger" onclick={onStopPresent}>Stop presenting</button>
-						{:else}
-							<button type="button" class="btn-solid full" onclick={() => onPresentSlide(deck.slideIndex || 0)}>Present deck</button>
-						{/if}
-					</div>
-				{/if}
-				<ul class="slide-list">
-					{#each slides as s, i (s.id)}
-						<li class="slide-item" class:is-current={!inLobby && deck.active && deck.slideIndex === i}>
-							<button type="button" class="slide-pick" disabled={inLobby} onclick={() => !inLobby && onPresentSlide(i)}>
-								<span class="slide-num">{i + 1}</span>
-								<span class="slide-info">
-									<span class="slide-name">{s.title || 'Untitled'}</span>
-									<span class="slide-meta">{kindLabel(s.kind)}{s.source_label ? ` · ${s.source_label}` : ''}</span>
-								</span>
-							</button>
-							{#if canManage}
-								<div class="slide-ops">
-									<button type="button" aria-label="Move up" disabled={i === 0} onclick={() => moveSlide(i, -1)}>↑</button>
-									<button type="button" aria-label="Move down" disabled={i === slides.length - 1} onclick={() => moveSlide(i, 1)}>↓</button>
-									<button type="button" aria-label="Delete" onclick={() => removeSlide(s.id)}>×</button>
-								</div>
-							{/if}
-						</li>
-					{/each}
-				</ul>
-			{:else}
-				<p class="drawer-empty">No slides prepared yet.</p>
-			{/if}
+			<SlideDeckPanel
+				{slides}
+				currentIndex={deck.slideIndex || 0}
+				{canManage}
+				canAdd={canAddSlides}
+				slidesApiUrl="/meet/{meetingId}/slides{qStr}"
+				mediaApiUrl="/meet/{meetingId}/media{qStr}"
+				showPresentControls={!inLobby}
+				isPresenting={deck.active}
+				disablePick={inLobby}
+				autoSelectOnCreate={false}
+				bind:adding
+				onSelect={onPresentSlide}
+				{onStopPresent}
+				{onSlidesChanged}
+			/>
 
 		{:else if tab === 'people'}
 			<div class="link-actions">
@@ -824,61 +628,27 @@
 	.ans-up.active { border-color: var(--primary); color: #fca5a5; }
 	.poll-admin { display: flex; gap: 6px; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid var(--line); }
 
-	/* Slides tab */
+	/* Poll composer & chat form */
 	.slide-form {
 		display: flex; flex-direction: column; gap: 8px; padding: 12px;
 		border-radius: 12px; background: #201d1a; border: 1px solid var(--line);
 	}
 	.seg-row {
-		display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px;
+		display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px;
 		background: #141210; padding: 3px; border-radius: 9px;
 	}
 	.seg-row.cols-3 { grid-template-columns: repeat(3, 1fr); }
-	.seg-row.cols-4 { grid-template-columns: repeat(4, 1fr); }
 	.seg-row button {
 		border: 0; background: transparent; color: var(--muted);
 		font: 500 0.74rem/1 var(--sans); padding: 6px 4px; border-radius: 7px; cursor: pointer;
 	}
 	.seg-row button.active { background: var(--surface-3); color: var(--fg); font-weight: 600; }
-	.import-row { display: flex; gap: 6px; }
-	.import-row input { flex: 1; min-width: 0; }
 	.slide-form input, .slide-form textarea, .chat-form input {
 		width: 100%; border: 1px solid var(--line-strong); background: #141210; color: var(--fg);
 		border-radius: 8px; padding: 7px 10px; font: 0.84rem/1.4 var(--sans);
 	}
-	.upload-drop {
-		display: flex; align-items: center; justify-content: center; padding: 10px;
-		border: 1px dashed var(--line-strong); border-radius: 8px; font-size: 0.82rem; color: var(--muted); cursor: pointer;
-	}
-	.upload-drop input { display: none; }
 	.form-err { margin: 0; font-size: 0.8rem; color: #fca5a5; }
 	.form-actions { display: flex; justify-content: flex-end; }
-	.deck-cta-row { display: flex; gap: 8px; }
-	.slide-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-	.slide-item {
-		display: flex; align-items: center; gap: 6px; padding: 6px 8px;
-		border-radius: 10px; background: #201d1a; border: 1px solid transparent;
-	}
-	.slide-item.is-current { border-color: var(--primary); background: rgba(220, 38, 38, 0.12); }
-	.slide-pick {
-		flex: 1; min-width: 0; border: 0; background: transparent; color: inherit;
-		display: flex; align-items: center; gap: 10px; text-align: left; cursor: pointer; padding: 4px;
-	}
-	.slide-pick:disabled { cursor: default; }
-	.slide-num {
-		width: 22px; height: 22px; border-radius: 6px; background: #141210; color: var(--muted);
-		display: grid; place-items: center; font: 600 0.74rem/1 var(--sans); flex: none;
-	}
-	.slide-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-	.slide-name { font-size: 0.84rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-	.slide-meta { font-size: 0.72rem; color: var(--muted); }
-	.slide-ops { display: flex; gap: 2px; flex: none; }
-	.slide-ops button {
-		width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;
-		color: var(--muted); cursor: pointer; font-size: 0.85rem;
-	}
-	.slide-ops button:hover:not(:disabled) { background: var(--surface-3); color: var(--fg); }
-	.slide-ops button:disabled { opacity: 0.3; cursor: default; }
 
 	/* People & Chat & Recordings */
 	.link-actions { display: flex; flex-direction: column; gap: 6px; }

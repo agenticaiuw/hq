@@ -2,12 +2,13 @@ import { redirect } from '@sveltejs/kit';
 import { isActiveDecision, isPastDecision, type DecisionScope } from '$lib/decisions';
 import { surveyArchiveKey } from '$lib/ui';
 import { visibleFiles } from '$lib/server/files';
-import { all, run } from '$lib/server/db';
+import { all, first, run } from '$lib/server/db';
 import { listVisibleDecisions } from '$lib/server/decisions';
 import { id, readForm, str } from '$lib/server/form';
 import { saveLayout } from '$lib/server/kb-structure';
 import { buildStructureDocument, latestStructureCommit, loadKbConfig } from '$lib/server/kb-structure';
-import { createPage, pagesFor, type Audience } from '$lib/server/knowledge';
+import { createPage, pageBySlug, pagesFor, type Audience, type DocKind } from '$lib/server/knowledge';
+import { createOwnerSlide } from '$lib/server/slides';
 import { clubNow } from '$lib/server/meetings';
 import { SECTIONS } from '$lib/server/site';
 import { sectionData } from '$lib/server/site';
@@ -138,8 +139,41 @@ export const actions: Actions = {
 		const form = await readForm(request);
 		const title = str(form.title, 120).trim();
 		if (!title) redirect(303, '/handbook?error=missing');
-		const audience: Audience = isExec(v) && form.audience === 'execs' ? 'execs' : 'members';
-		const slug = await createPage(env.DB, v, { title, area: str(form.area, 60).trim() || 'Project & teams', audience });
+		const docKind: DocKind = form.doc_kind === 'slides' ? 'slides' : 'doc';
+		let audience: Audience = isExec(v) && form.audience === 'execs' ? 'execs' : 'members';
+		let ownerTeamId: number | null = id(form.owner_team_id) ?? null;
+		let area = str(form.area, 60).trim();
+		if (ownerTeamId) {
+			const team = await first<{ id: number; name: string; kind: string }>(
+				env.DB,
+				'SELECT id, name, kind FROM teams WHERE id = ? AND archived = 0',
+				ownerTeamId
+			);
+			if (!team || (team.kind === 'exec' && !isExec(v))) {
+				ownerTeamId = null;
+			} else {
+				if (team.kind === 'exec') audience = 'execs';
+				if (!area) area = team.name;
+			}
+		}
+		const slug = await createPage(env.DB, v, {
+			title,
+			area: area || 'Project & teams',
+			audience,
+			owner_team_id: ownerTeamId,
+			doc_kind: docKind
+		});
+		if (docKind === 'slides') {
+			const created = await pageBySlug(env.DB, slug);
+			if (created) {
+				await createOwnerSlide(env.DB, { kind: 'page', id: created.id }, v.id, {
+					kind: 'title',
+					title,
+					subtitle: ''
+				}).catch(() => {});
+			}
+			redirect(303, `/handbook/${slug}`);
+		}
 		redirect(303, `/handbook/${slug}?edit`);
 	},
 	restore: async ({ request, locals: { env, viewer: v } }) => {

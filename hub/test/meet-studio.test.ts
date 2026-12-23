@@ -1,9 +1,17 @@
-import { safeEmbedUrl, xEmbedUrl } from '../src/lib/meet.ts';
+import { pageMediaUrl, safeEmbedUrl, xEmbedUrl } from '../src/lib/meet.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { canEdit, createPage, pageBySlug, teamDocuments } from '../src/lib/server/knowledge.ts';
 import { MeetingRoom } from '../src/lib/server/meeting-room.ts';
+import {
+	createOwnerSlide,
+	deleteOwnerSlide,
+	listOwnerSlides,
+	reorderOwnerSlides,
+	updateOwnerSlide
+} from '../src/lib/server/slides.ts';
 import {
 	buildRecordingManifest,
 	completeRecordingTrack,
@@ -138,12 +146,13 @@ function setupStudioDb() {
 		CREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', title TEXT NOT NULL DEFAULT '', discord TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1);
 		CREATE TABLE teams (id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'project', archived INTEGER NOT NULL DEFAULT 0);
 		CREATE TABLE meetings (id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'event', all_leads INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL DEFAULT '', end_time TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', host_id INTEGER, cohost_id INTEGER);
+		CREATE TABLE kb_pages (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, area TEXT NOT NULL DEFAULT 'Club', team_id INTEGER UNIQUE, audience TEXT NOT NULL DEFAULT 'members', sort INTEGER NOT NULL DEFAULT 0, removed_at TEXT NOT NULL DEFAULT '');
 		INSERT INTO members (id, name, email, role) VALUES (1, 'Evan Liu', 'eliu59@wisc.edu', 'exec');
 		INSERT INTO teams (id, name, kind) VALUES (1, 'Exec Board', 'exec');
 		INSERT INTO meetings (id, team_id, kind, title, date, time, end_time, host_id) VALUES (121, 1, 'event', 'Weekly Open AI Meeting', '2026-12-20', '13:30', '15:00', 1);
 	`);
-	const migration = readFileSync(new URL('../migrations/0097_meeting_studio.sql', import.meta.url), 'utf8');
-	sql.exec(migration);
+	sql.exec(readFileSync(new URL('../migrations/0097_meeting_studio.sql', import.meta.url), 'utf8'));
+	sql.exec(readFileSync(new URL('../migrations/0098_hub_docs_and_slides.sql', import.meta.url), 'utf8'));
 	return fakeD1(sql);
 }
 
@@ -345,4 +354,103 @@ test('xEmbedUrl converts X/Twitter post URLs to dark interactive embeds', () => 
 		'https://platform.twitter.com/embed/Tweet.html?id=2133972228052074998&theme=dark&dnt=true'
 	);
 	assert.equal(xEmbedUrl('https://example.com/not-a-tweet'), null);
+});
+
+test('Hub slide decks & team documents share meeting_slides table, enforce permissions, and clean up R2 media', async () => {
+	const sql = new DatabaseSync(':memory:');
+	sql.exec(`
+		CREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', title TEXT NOT NULL DEFAULT '', discord TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1);
+		CREATE TABLE teams (id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'project', archived INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE team_members (team_id INTEGER NOT NULL, member_id INTEGER NOT NULL, is_lead INTEGER NOT NULL DEFAULT 0, can_manage_page INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '');
+		CREATE TABLE meetings (id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'event', all_leads INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL DEFAULT '', end_time TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', host_id INTEGER, cohost_id INTEGER);
+		CREATE TABLE kb_pages (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			slug TEXT NOT NULL UNIQUE,
+			title TEXT NOT NULL,
+			area TEXT NOT NULL DEFAULT 'Club',
+			team_id INTEGER UNIQUE,
+			audience TEXT NOT NULL DEFAULT 'members',
+			sort INTEGER NOT NULL DEFAULT 0,
+			has_social_calendar INTEGER NOT NULL DEFAULT 0,
+			created_by INTEGER,
+			created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+			removed_at TEXT NOT NULL DEFAULT ''
+		);
+		CREATE TABLE kb_versions (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			page_id INTEGER NOT NULL,
+			body TEXT NOT NULL DEFAULT '',
+			edited_by INTEGER,
+			edited_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+			note TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO members (id, name, email, role) VALUES (1, 'Evan Liu', 'eliu59@wisc.edu', 'exec'), (2, 'Alice Member', 'alice@wisc.edu', 'member'), (3, 'Bob Outsider', 'bob@wisc.edu', 'member');
+		INSERT INTO teams (id, name, kind) VALUES (8, 'Business', 'project');
+		INSERT INTO team_members (team_id, member_id) VALUES (8, 2);
+		INSERT INTO meetings (id, team_id, kind, title, date, host_id) VALUES (121, 8, 'meeting', 'Business Sync', '2026-12-27', 1);
+		INSERT INTO kb_pages (slug, title, area, team_id) VALUES ('business', 'Business', 'Teams', 8);
+	`);
+	sql.exec(readFileSync(new URL('../migrations/0097_meeting_studio.sql', import.meta.url), 'utf8'));
+	sql.exec(readFileSync(new URL('../migrations/0098_hub_docs_and_slides.sql', import.meta.url), 'utf8'));
+	const DB = fakeD1(sql);
+	const FILES = fakeR2();
+	const env = { DB, FILES } as unknown as Pick<Env, 'DB' | 'FILES'>;
+
+	const execViewer = { id: 1, name: 'Evan Liu', email: 'eliu59@wisc.edu', role: 'exec', teamIds: new Set<number>(), leadOf: new Set<number>() } as Viewer;
+	const memberViewer = { id: 2, name: 'Alice Member', email: 'alice@wisc.edu', role: 'member', teamIds: new Set<number>([8]), leadOf: new Set<number>() } as Viewer;
+	const outsiderViewer = { id: 3, name: 'Bob Outsider', email: 'bob@wisc.edu', role: 'member', teamIds: new Set<number>(), leadOf: new Set<number>() } as Viewer;
+
+	const deckSlug = await createPage(DB, execViewer, {
+		title: 'Sponsor Pitch Deck',
+		area: 'Business',
+		audience: 'members',
+		owner_team_id: 8,
+		doc_kind: 'slides'
+	});
+	const docSlug = await createPage(DB, memberViewer, {
+		title: 'Grant Checklist',
+		area: 'Business',
+		audience: 'members',
+		owner_team_id: 8,
+		doc_kind: 'doc'
+	});
+
+	const deckPage = (await pageBySlug(DB, deckSlug))!;
+	assert.equal(deckPage.doc_kind, 'slides');
+	assert.equal(deckPage.owner_team_id, 8);
+	assert.equal(await canEdit(DB, memberViewer, deckPage), true);
+	assert.equal(await canEdit(DB, outsiderViewer, deckPage), false);
+
+	const mediaKey = `slide-media/page-${deckPage.id}/hero.png`;
+	await FILES.put(mediaKey, new Uint8Array([9, 8, 7]), { httpMetadata: { contentType: 'image/png' } });
+	assert.equal(pageMediaUrl(deckSlug, mediaKey), `/handbook/${deckSlug}/media/hero.png`);
+
+	const s1 = await createOwnerSlide(DB, { kind: 'page', id: deckPage.id }, 1, { kind: 'title', title: 'Cover', meta: { eyebrow: '2026' } });
+	const s2 = await createOwnerSlide(DB, { kind: 'page', id: deckPage.id }, 2, { kind: 'image', title: 'Campus Reach', media_key: mediaKey, media_type: 'image/png' });
+	const updated = await updateOwnerSlide(DB, { kind: 'page', id: deckPage.id }, s1.id, { subtitle: 'Agentic AI UW' });
+	assert.equal(updated?.subtitle, 'Agentic AI UW');
+
+	await reorderOwnerSlides(DB, { kind: 'page', id: deckPage.id }, [s2.id, s1.id]);
+	assert.deepEqual((await listOwnerSlides(DB, { kind: 'page', id: deckPage.id })).map((x) => x.title), ['Campus Reach', 'Cover']);
+
+	const docs = await teamDocuments(DB, memberViewer, 8);
+	assert.equal(docs.length, 2);
+	assert.equal(docs.find((d) => d.slug === deckSlug)?.slide_count, 2);
+	assert.equal(docs.find((d) => d.slug === docSlug)?.doc_kind, 'doc');
+
+	assert.equal(await deleteOwnerSlide(env, { kind: 'page', id: deckPage.id }, s2.id), true);
+	assert.equal(FILES.store.has(mediaKey), false);
+
+	// Meeting slides still coexist in the same table cleanly after 0098
+	const ms = await createSlide(DB, 121, 1, { kind: 'title', title: 'Meeting Intro' });
+	assert.equal(ms.meeting_id, 121);
+	assert.equal((await listSlides(DB, 121)).length, 1);
+
+	// CHECK constraint rejects orphaned or dual-owned slides
+	assert.throws(() => {
+		sql.prepare("INSERT INTO meeting_slides (id, meeting_id, kb_page_id, position, kind, title) VALUES ('bad-1', NULL, NULL, 0, 'title', 'Bad')").run();
+	});
+	assert.throws(() => {
+		sql.prepare("INSERT INTO meeting_slides (id, meeting_id, kb_page_id, position, kind, title) VALUES ('bad-2', 121, ?, 0, 'title', 'Bad')").run(deckPage.id);
+	});
 });

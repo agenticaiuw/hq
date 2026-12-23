@@ -7,6 +7,7 @@ import { buildStructureDocument, latestStructureCommit, loadKbConfig, saveLayout
 import { hasDocTabs, isRichHtml, parseDocTabs, sanitizeDocHtml, serializeDocTabs } from '$lib/doc-html';
 import { hasLive } from '$lib/site';
 import { publicFields, savePublicFields, saveTeamWebsiteEntry, socialCalendar, teamWebsiteEntry } from '$lib/server/knowledge-public';
+import { listOwnerSlides } from '$lib/server/slides';
 import { headBookings, loadClubNeedsForm, teamStructure } from '$lib/server/teams';
 import { siteFeed } from '$lib/server/website';
 import { todayIn } from '$lib/dates';
@@ -31,7 +32,7 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer:
 	const hasSocial = page.has_social_calendar !== undefined ? !!page.has_social_calendar : page.slug === 'business';
 	const editable = await canEdit(db, v, page);
 
-	const [latest, askedVersion, team, config, feed, commits, comments, backlinks, structure, structureHead, liveTeamStructure] = await Promise.all([
+	const [latest, askedVersion, team, ownerTeam, slides, config, feed, commits, comments, backlinks, structure, structureHead, liveTeamStructure] = await Promise.all([
 		latestVersion(db, page.id),
 		askedFor ? versionById(db, page.id, askedFor) : Promise.resolve(null),
 		page.team_id
@@ -41,6 +42,14 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer:
 					page.team_id
 				)
 			: Promise.resolve(null),
+		page.owner_team_id
+			? first<{ id: number; name: string; kind: string }>(
+					db,
+					'SELECT id, name, kind FROM teams WHERE id = ? AND archived = 0',
+					page.owner_team_id
+				)
+			: Promise.resolve(null),
+		page.doc_kind === 'slides' ? listOwnerSlides(db, { kind: 'page', id: page.id }) : Promise.resolve([]),
 		loadKbConfig(db),
 		siteFeed(db),
 		commitLog(db, env.APP_SECRET, page.id),
@@ -81,7 +90,10 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer:
 		structure: old ? null : structure,
 		structureBase: structureHead?.id ?? 0,
 		page,
+		docKind: page.doc_kind ?? 'doc',
+		slides,
 		team,
+		ownerTeam,
 		teamHasBoardBookings,
 		shown,
 		old,
@@ -132,7 +144,8 @@ export const actions: Actions = {
 		const latestId = latest?.id ?? 0;
 		if (base !== latestId) return fail(409, { ok: false, error: 'stale', latestId });
 		if ((latest?.body ?? '') === body) return { ok: true, unchanged: true, latestId };
-		const duplicate = await repeatedSource(env.DB, page.slug, null, latest?.body, body, isExec(v), { ignoreTeamId: page.team_id });
+		const skipDuplicateCheck = page.owner_team_id != null || page.doc_kind === 'slides';
+		const duplicate = skipDuplicateCheck ? null : await repeatedSource(env.DB, page.slug, null, latest?.body, body, isExec(v), { ignoreTeamId: page.team_id });
 		if (duplicate) return fail(400, { ok: false, error: 'duplicate', duplicate, latestId });
 		const saved = await commitRevision(env.DB, env.APP_SECRET, { pageId: page.id, body, editedBy: v.id, note: note || 'Autosaved', expectedLatestId: latestId });
 		if (!saved.ok) return fail(saved.reason === 'stale' ? 409 : 400, { ok: false, error: saved.reason, latestId });
@@ -146,7 +159,8 @@ export const actions: Actions = {
 		const latest = await latestVersion(env.DB, page.id);
 		if ((latest?.id ?? 0) !== (id(form.base) ?? 0)) redirect(303, back(page, '?edit&error=stale'));
 		if ((latest?.body ?? '') === body) redirect(303, back(page, '?ok=site-unchanged'));
-		const duplicate = await repeatedSource(env.DB, page.slug, null, latest?.body, body, isExec(v), { ignoreTeamId: page.team_id });
+		const skipDuplicateCheck = page.owner_team_id != null || page.doc_kind === 'slides';
+		const duplicate = skipDuplicateCheck ? null : await repeatedSource(env.DB, page.slug, null, latest?.body, body, isExec(v), { ignoreTeamId: page.team_id });
 		if (duplicate) return fail(400, { duplicate, draft: body, note: str(form.note, 200) });
 		const saved = await commitRevision(env.DB, env.APP_SECRET, { pageId: page.id, body, editedBy: v.id, note: str(form.note, 200), expectedLatestId: latest?.id ?? 0 });
 		if (!saved.ok) redirect(303, back(page, `?edit&error=${saved.reason}`));

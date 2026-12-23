@@ -43,7 +43,8 @@ import {
 	updateAnnouncement,
 	type HubCommentEntity
 } from './integrations.ts';
-import { canRead, latestVersion } from './knowledge.ts';
+import { canEdit, canRead, createPage, latestVersion, pageBySlug, type Audience, type DocKind } from './knowledge.ts';
+import { createOwnerSlide, deleteOwnerSlide, listOwnerSlides, reorderOwnerSlides, updateOwnerSlide, type SlideOwner } from './slides.ts';
 import { ALL_LEADS_PATH, ALL_LEADS_SLUG, allLeadsRoster, onAllLeads } from './teams.ts';
 import { addOutreach, bulkDeleteOutreach, bulkUpdateOutreach, isBulkField, listOutreach, outreachById, readOutreach } from './outreach.ts';
 
@@ -128,6 +129,36 @@ const reqIds = (a: Args, key = 'ids') => {
 	if (!ids.length) throw new Error(`${key} must be a non-empty array of integers.`);
 	return ids;
 };
+
+async function resolveSlideTarget(
+	env: Env,
+	v: Viewer,
+	args: Args,
+	requireWrite: boolean
+): Promise<{ owner: SlideOwner; url: string }> {
+	const slug = s(args.slug, 120);
+	const meetingId = n(args.meeting_id);
+	if (slug && meetingId) throw new Error('Specify either slug or meeting_id, not both.');
+	if (!slug && !meetingId) throw new Error('Provide slug (Hub slide deck) or meeting_id (meeting deck).');
+	if (slug) {
+		const page = await pageBySlug(env.DB, slug);
+		if (!page || !canRead(v, page)) throw new Error('Slide deck not found.');
+		if (requireWrite && !(await canEdit(env.DB, v, page))) throw new Error('You do not have permission to edit this slide deck.');
+		return { owner: { kind: 'page', id: page.id }, url: `${env.APP_URL}/handbook/${page.slug}` };
+	}
+	const m = await loadMeeting(env, v, String(meetingId!));
+	if (!m) throw new Error('Meeting not found.');
+	if (requireWrite && !canEditMeeting(v, m)) throw new Error('You do not have permission to edit slides on this meeting.');
+	return { owner: { kind: 'meeting', id: m.id }, url: `${env.APP_URL}/meet/${m.id}` };
+}
+
+function slideMetaFromArgs(a: Args): Record<string, unknown> | undefined {
+	const meta: Record<string, unknown> = {};
+	if (typeof a.eyebrow === 'string' && a.eyebrow.trim()) meta.eyebrow = a.eyebrow.trim().slice(0, 80);
+	if (Array.isArray(a.bullets)) meta.bullets = a.bullets.map((x) => s(x, 300)).filter(Boolean);
+	if (Array.isArray(a.x_urls)) meta.xUrls = a.x_urls.map((x) => s(x, 300)).filter(Boolean);
+	return Object.keys(meta).length ? meta : undefined;
+}
 
 // Schema property helpers
 const prop = (type: string, description?: string, extra?: Args) => ({ type, ...(description ? { description } : {}), ...extra });
@@ -660,35 +691,165 @@ const TOOLS: ToolEntry[] = [
 			active: a.active === false ? '' : '1'
 		}]),
 
-	// ---------- Knowledge Base ----------
-	def('list_knowledge', 'List Knowledge Base pages you can read.', {}, null, async (env, v) => {
-		const rows = await all<{ id: number; slug: string; title: string; area: string; audience: 'members' | 'execs'; updated_at: string | null }>(
+	// ---------- Knowledge Base, Documents & Slides ----------
+	def('list_knowledge', 'List Knowledge Base documents and slide decks you can read.', {}, null, async (env, v) => {
+		const rows = await all<{
+			id: number; slug: string; title: string; area: string; audience: Audience;
+			doc_kind?: DocKind; owner_team_id?: number | null; slide_count?: number; updated_at: string | null;
+		}>(
 			env.DB,
 			`SELECT p.id, p.slug, p.title, p.area, p.audience,
+			        COALESCE(p.doc_kind, 'doc') AS doc_kind, p.owner_team_id,
+			        (SELECT count(*) FROM meeting_slides WHERE kb_page_id = p.id) AS slide_count,
 			        (SELECT max(v.edited_at) FROM kb_versions v WHERE v.page_id = p.id) AS updated_at
 			 FROM kb_pages p LEFT JOIN teams t ON t.id = p.team_id
 			 WHERE p.removed_at = '' AND (p.team_id IS NULL OR t.archived = 0) ORDER BY p.sort, p.id`
+		).catch(() =>
+			all<{ id: number; slug: string; title: string; area: string; audience: Audience; updated_at: string | null }>(
+				env.DB,
+				`SELECT p.id, p.slug, p.title, p.area, p.audience,
+				        (SELECT max(v.edited_at) FROM kb_versions v WHERE v.page_id = p.id) AS updated_at
+				 FROM kb_pages p LEFT JOIN teams t ON t.id = p.team_id
+				 WHERE p.removed_at = '' AND (p.team_id IS NULL OR t.archived = 0) ORDER BY p.sort, p.id`
+			)
 		);
 		const readable = rows.filter((p) => canRead(v, p));
-		return { count: readable.length, pages: readable.map((p) => ({ slug: p.slug, title: p.title, section: p.area, audience: p.audience, updated_at: p.updated_at, url: `${env.APP_URL}/handbook/${p.slug}` })) };
+		return {
+			count: readable.length,
+			pages: readable.map((p) => ({
+				slug: p.slug, title: p.title, section: p.area, audience: p.audience,
+				doc_kind: (p as { doc_kind?: DocKind }).doc_kind ?? 'doc',
+				owner_team_id: (p as { owner_team_id?: number | null }).owner_team_id ?? null,
+				...((p as { doc_kind?: DocKind }).doc_kind === 'slides' ? { slide_count: (p as { slide_count?: number }).slide_count ?? 0 } : {}),
+				updated_at: p.updated_at, url: `${env.APP_URL}/handbook/${p.slug}`
+			}))
+		};
 	}),
 
-	def('get_knowledge', 'Read a Knowledge Base page by its slug (includes version id for saving edits).',
+	def('get_knowledge', 'Read a Knowledge Base document or slide deck by slug (includes version_id for documents, or slides array for slide decks).',
 		{ slug: S('Page slug (from list_knowledge)') }, ['slug'], async (env, v, args) => {
-			const page = await first<{ id: number; slug: string; title: string; area: string; audience: 'members' | 'execs' }>(
-				env.DB,
-				`SELECT p.id, p.slug, p.title, p.area, p.audience FROM kb_pages p LEFT JOIN teams t ON t.id = p.team_id
-				 WHERE p.slug = ? AND p.removed_at = '' AND (p.team_id IS NULL OR t.archived = 0)`,
-				reqStr(args, 'slug', 120)
-			);
+			const page = await pageBySlug(env.DB, reqStr(args, 'slug', 120));
 			if (!page || !canRead(v, page)) throw new Error('Knowledge page not found.');
+			if (page.team_id && !(await first(env.DB, "SELECT 1 FROM teams WHERE id = ? AND archived = 0 AND (kind != 'exec' OR ?)", page.team_id, isExec(v) ? 1 : 0))) {
+				throw new Error('Knowledge page not found.');
+			}
+			const docKind: DocKind = page.doc_kind ?? 'doc';
 			const latest = await latestVersion(env.DB, page.id);
-			return { slug: page.slug, title: page.title, section: page.area, audience: page.audience, version_id: latest?.id ?? 0, url: `${env.APP_URL}/handbook/${page.slug}`, body: latest?.body ?? '' };
+			const slides = docKind === 'slides' ? await listOwnerSlides(env.DB, { kind: 'page', id: page.id }) : undefined;
+			return {
+				slug: page.slug, title: page.title, section: page.area, audience: page.audience,
+				doc_kind: docKind, owner_team_id: page.owner_team_id ?? null,
+				version_id: latest?.id ?? 0, url: `${env.APP_URL}/handbook/${page.slug}`,
+				body: latest?.body ?? '',
+				...(slides ? { slides } : {})
+			};
 		}),
 
-	post('create_knowledge_page', 'Create a new Knowledge Base page (execs only).',
-		{ title: S(), area: S('Section name'), audience: E(['members', 'execs']) }, ['title'],
-		(a) => ['/handbook?/create', { title: s(a.title, 120), area: s(a.area, 60), audience: a.audience === 'execs' ? 'execs' : 'members' }], isExec),
+	def('create_knowledge_page', 'Create a new Hub document or slide deck (optionally owned by a team).', {
+		title: S('Document or slide deck title'),
+		doc_kind: E(['doc', 'slides'], 'Format: doc (default) or slides'),
+		area: S('Section name'),
+		team_id: I('Optional owning team ID'),
+		audience: E(['members', 'execs'], 'Access level (execs only for execs)')
+	}, ['title'], async (env, v, args) => {
+		const title = reqStr(args, 'title', 120);
+		const docKind: DocKind = args.doc_kind === 'slides' ? 'slides' : 'doc';
+		let audience: Audience = isExec(v) && args.audience === 'execs' ? 'execs' : 'members';
+		let ownerTeamId: number | null = n(args.team_id) ?? null;
+		let area = s(args.area, 60);
+		if (ownerTeamId) {
+			const team = await first<{ id: number; name: string; kind: string }>(env.DB, 'SELECT id, name, kind FROM teams WHERE id = ? AND archived = 0', ownerTeamId);
+			if (!team || (team.kind === 'exec' && !isExec(v))) ownerTeamId = null;
+			else {
+				if (team.kind === 'exec') audience = 'execs';
+				if (!area) area = team.name;
+			}
+		}
+		const slug = await createPage(env.DB, v, {
+			title, area: area || 'Project & teams', audience, owner_team_id: ownerTeamId, doc_kind: docKind
+		});
+		if (docKind === 'slides') {
+			const created = await pageBySlug(env.DB, slug);
+			if (created) await createOwnerSlide(env.DB, { kind: 'page', id: created.id }, v.id, { kind: 'title', title, subtitle: '' }).catch(() => {});
+		}
+		return { ok: true, slug, title, doc_kind: docKind, owner_team_id: ownerTeamId, url: `${env.APP_URL}/handbook/${slug}` };
+	}),
+
+	def('list_slides', 'List slides in a Hub slide deck (by slug) or live meeting deck (by meeting_id).',
+		{ slug: S('Hub slide deck slug'), meeting_id: I('Meeting ID') }, null, async (env, v, args) => {
+			const { owner, url } = await resolveSlideTarget(env, v, args, false);
+			const slides = await listOwnerSlides(env.DB, owner);
+			return { count: slides.length, url, slides };
+		}),
+
+	def('create_slide', 'Add a slide to a Hub slide deck (by slug) or live meeting deck (by meeting_id).', {
+		slug: S('Hub slide deck slug'), meeting_id: I('Meeting ID'),
+		kind: E(['title', 'article', 'image', 'video', 'embed'], 'Slide kind (default: title)'),
+		title: S('Slide title'), subtitle: S('Optional subtitle'),
+		body_html: S('Optional HTML body (sanitized)'),
+		source_url: S('Optional source/article/embed/media URL'),
+		source_label: S('Optional source display label'),
+		eyebrow: S('Optional eyebrow label (title slides)'),
+		bullets: A('string', 'Optional bullet points (title slides)'),
+		x_urls: A('string', 'Optional X/Twitter post URLs (image slides)')
+	}, ['title'], async (env, v, args) => {
+		const { owner, url } = await resolveSlideTarget(env, v, args, true);
+		const slide = await createOwnerSlide(env.DB, owner, v.id, {
+			kind: s(args.kind, 20) || 'title',
+			title: reqStr(args, 'title', 240),
+			subtitle: s(args.subtitle, 600),
+			body_html: s(args.body_html, 180_000),
+			source_url: s(args.source_url, 1000),
+			source_label: s(args.source_label, 120),
+			meta: slideMetaFromArgs(args)
+		});
+		const slides = await listOwnerSlides(env.DB, owner);
+		return { ok: true, url, slide, count: slides.length };
+	}),
+
+	def('update_slide', 'Update an existing slide in a Hub slide deck (by slug) or live meeting deck (by meeting_id).', {
+		slug: S('Hub slide deck slug'), meeting_id: I('Meeting ID'),
+		id: S('Slide ID'),
+		kind: E(['title', 'article', 'image', 'video', 'embed']),
+		title: S(), subtitle: S(), body_html: S(), source_url: S(), source_label: S(),
+		eyebrow: S(), bullets: A('string'), x_urls: A('string')
+	}, ['id'], async (env, v, args) => {
+		const { owner, url } = await resolveSlideTarget(env, v, args, true);
+		const slideId = reqStr(args, 'id', 80);
+		const meta = slideMetaFromArgs(args);
+		const slide = await updateOwnerSlide(env.DB, owner, slideId, {
+			...(typeof args.kind === 'string' ? { kind: s(args.kind, 20) } : {}),
+			...(typeof args.title === 'string' ? { title: s(args.title, 240) } : {}),
+			...(typeof args.subtitle === 'string' ? { subtitle: s(args.subtitle, 600) } : {}),
+			...(typeof args.body_html === 'string' ? { body_html: s(args.body_html, 180_000) } : {}),
+			...(typeof args.source_url === 'string' ? { source_url: s(args.source_url, 1000) } : {}),
+			...(typeof args.source_label === 'string' ? { source_label: s(args.source_label, 120) } : {}),
+			...(meta ? { meta } : {})
+		});
+		if (!slide) throw new Error('Slide not found.');
+		return { ok: true, url, slide };
+	}),
+
+	def('reorder_slides', 'Reorder slides in a Hub slide deck (by slug) or live meeting deck (by meeting_id).', {
+		slug: S('Hub slide deck slug'), meeting_id: I('Meeting ID'),
+		order: A('string', 'Ordered list of slide IDs')
+	}, ['order'], async (env, v, args) => {
+		const { owner, url } = await resolveSlideTarget(env, v, args, true);
+		const order = Array.isArray(args.order) ? args.order.filter((x): x is string => typeof x === 'string') : [];
+		if (!order.length) throw new Error('order must be a non-empty array of slide IDs.');
+		await reorderOwnerSlides(env.DB, owner, order);
+		return { ok: true, url, slides: await listOwnerSlides(env.DB, owner) };
+	}),
+
+	def('delete_slide', 'Delete a slide from a Hub slide deck (by slug) or live meeting deck (by meeting_id).', {
+		slug: S('Hub slide deck slug'), meeting_id: I('Meeting ID'),
+		id: S('Slide ID')
+	}, ['id'], async (env, v, args) => {
+		const { owner, url } = await resolveSlideTarget(env, v, args, true);
+		const deleted = await deleteOwnerSlide(env, owner, reqStr(args, 'id', 80));
+		if (!deleted) throw new Error('Slide not found.');
+		return { ok: true, url, slides: await listOwnerSlides(env.DB, owner) };
+	}),
 
 	def('save_knowledge_page', 'Save updated markdown body for a Knowledge Base page (uses latest version id unless base is provided).',
 		{ slug: S(), body: S(), note: S('Optional commit message'), base: I('Optional expected version_id for optimistic locking') },

@@ -66,9 +66,10 @@ export type ChatMsg = {
 	at: string;
 };
 
-export type MeetingSlide = {
+export type DeckSlide = {
 	id: string;
-	meeting_id: number;
+	meeting_id: number | null;
+	kb_page_id?: number | null;
 	position: number;
 	kind: SlideKind;
 	title: string;
@@ -84,6 +85,8 @@ export type MeetingSlide = {
 	created_at: string;
 	updated_at: string;
 };
+
+export type MeetingSlide = DeckSlide;
 
 export type SlideMeta = {
 	eyebrow?: string;
@@ -210,6 +213,13 @@ export function meetMediaUrl(meetingId: number, mediaKey: string, guestToken = '
 	return `/meet/${meetingId}/media/${asset}${q}`;
 }
 
+export function pageMediaUrl(slug: string, mediaKey: string): string {
+	if (!mediaKey) return '';
+	if (/^https?:\/\//i.test(mediaKey)) return mediaKey;
+	const asset = encodeURIComponent(mediaKey.split('/').pop() ?? mediaKey);
+	return `/handbook/${encodeURIComponent(slug)}/media/${asset}`;
+}
+
 export function youtubeEmbedUrl(raw: string): string | null {
 	try {
 		const u = new URL(raw.trim());
@@ -278,7 +288,7 @@ const ARTICLE_TAGS = new Set(
 	'h1 h2 h3 h4 p br strong b em i u s del mark code pre blockquote ul ol li hr a img figure figcaption table thead tbody tr th td div span section video source'.split(' ')
 );
 const ARTICLE_VOID = new Set(['br', 'hr', 'img', 'source']);
-const SAFE_MEDIA_SRC = /^(?:https:\/\/|\/meet\/\d+\/media\/)/i;
+const SAFE_MEDIA_SRC = /^(?:https:\/\/|\/(?:meet\/\d+\/media|handbook\/[^/]+\/media)\/)/i;
 const SAFE_LINK = /^(?:https?:\/\/|mailto:)/i;
 
 /** Sanitizes rich scrollable article HTML for safe dark-mode rendering inside the Meet stage. */

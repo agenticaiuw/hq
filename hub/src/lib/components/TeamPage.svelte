@@ -19,6 +19,7 @@
 	import Markdown from './Markdown.svelte';
 	import MeetingList from './MeetingList.svelte';
 	import MemberSelect from './MemberSelect.svelte';
+	import NewDocumentDialog from './NewDocumentDialog.svelte';
 	import PageHead from './PageHead.svelte';
 	import SubteamCards from './SubteamCards.svelte';
 	import TaskList from './TaskList.svelte';
@@ -33,7 +34,9 @@
 	const onSubteam = (sid: number) => data.members.filter((m) => data.subRoster.some((r) => r.subteam_id === sid && r.member_id === m.id));
 	const inSubteam = (sid: number, mid: number) => data.subRoster.some((r) => r.subteam_id === sid && r.member_id === mid);
 	const openTaskCount = $derived(data.tasks.filter((t) => t.status !== 'done').length + data.legacy.filter((t) => t.status === 'open').length);
-	const fileCount = $derived(data.teamFiles.length + data.library.length);
+	const teamDocs = $derived(data.teamDocs ?? []);
+	const fileCount = $derived(data.teamFiles.length + data.library.length + teamDocs.length);
+	const canCreateDoc = $derived(!selected && !team.archived && (data.canCreate || data.manager || data.onTeam));
 
 	const IMAGE_RE = /^image\/(jpeg|png|gif|webp|avif)$/i;
 	let selectedFolder = $state(''), creatingFolder = $state(false), newFolderName = $state('');
@@ -145,11 +148,21 @@
 
 <PageHead title={selected?.name ?? team.name} sub={team.archived || selected?.archived ? 'Archived' : undefined}>
 	{#snippet actions()}
-		{#if !selected && data.manager && !team.archived}<a class="btn" href={team.id ? `/meetings/new?team=${team.id}` : '/meetings/new?all_leads=1'}>New meeting</a>{/if}
+		{#if canCreateDoc}<button type="button" class="btn" aria-haspopup="dialog" aria-controls="new-team-doc" use:opensDialog={'new-team-doc'}>New document</button>{/if}
 		{#if selected && data.editable}<button type="button" class="btn" aria-haspopup="dialog" aria-controls="subteam-settings-{selected.id}" use:opensDialog={`subteam-settings-${selected.id}`}>Edit</button>{/if}
 		{#if data.canCreate}<button type="button" class="btn primary" aria-haspopup="dialog" aria-controls="new-team-task" use:opensDialog={'new-team-task'}>New task</button>{/if}
 	{/snippet}
 </PageHead>
+
+{#if canCreateDoc}
+	<NewDocumentDialog
+		id="new-team-doc"
+		teamId={team.id || null}
+		teamName={team.name}
+		kbAreas={data.kbAreas}
+		showAccess={isExec(v)}
+	/>
+{/if}
 
 {#if data.canCreate}
 	<dialog id="new-team-task" class="members-dialog" aria-labelledby="new-team-task-title" use:backdropClose>
@@ -250,6 +263,28 @@
 						<TeamStructure {team} members={data.members} subteams={data.subteams} subRoster={data.subRoster} root={data.root} />
 					{/if}
 
+					{#if teamDocs.length > 0}
+						<section class="card stack">
+							<header class="tp-head">
+								<h2 class="section-title">Documents &amp; slides <span class="count">{teamDocs.length}</span></h2>
+								{#if canCreateDoc}<button type="button" class="btn small" aria-haspopup="dialog" aria-controls="new-team-doc" use:opensDialog={'new-team-doc'}>+ New</button>{/if}
+							</header>
+							<ul class="tp-doc-list">
+								{#each teamDocs as d (d.id)}
+									<li>
+										<a href="/handbook/{d.slug}">
+											<span class="tp-doc-title">{d.title}</span>
+											<span class="tp-doc-badges">
+												{#if d.doc_kind === 'slides'}<span class="pill">{d.slide_count ? `${d.slide_count} ${d.slide_count === 1 ? 'slide' : 'slides'}` : 'Slides'}</span>{/if}
+												{#if d.audience === 'execs'}<span class="pill">Execs only</span>{/if}
+											</span>
+										</a>
+									</li>
+								{/each}
+							</ul>
+						</section>
+					{/if}
+
 					{#if data.clubNeedsSurvey}
 						<section class="card">
 							<div class="tp-row">
@@ -326,12 +361,47 @@
 		{:else if tab === 'tasks'}
 			<Kanban tasks={data.tasks} legacy={data.legacy} viewer={v} today={data.today} back="{data.root}?tab=tasks" groups={data.groups} />
 		{:else if tab === 'meetings'}
-			<div class="grid-2">
-				<section><h2 class="section-title">Upcoming</h2><MeetingList meetings={data.upcoming} today={data.today} hideTeam stripTeam={team.name} /></section>
-				<section><h2 class="section-title">Recent</h2>{#if data.recent.length}<MeetingList meetings={data.recent} today={data.today} hideTeam stripTeam={team.name} />{:else}<p class="empty">No recent meetings.</p>{/if}</section>
+			<div class="stack">
+				{#if data.manager && !team.archived}
+					<div class="tp-head">
+						<span></span>
+						<a class="btn small" href={team.id ? `/meetings/new?team=${team.id}` : '/meetings/new?all_leads=1'}>New meeting</a>
+					</div>
+				{/if}
+				<div class="grid-2">
+					<section><h2 class="section-title">Upcoming</h2><MeetingList meetings={data.upcoming} today={data.today} hideTeam stripTeam={team.name} /></section>
+					<section><h2 class="section-title">Recent</h2>{#if data.recent.length}<MeetingList meetings={data.recent} today={data.today} hideTeam stripTeam={team.name} />{:else}<p class="empty">No recent meetings.</p>{/if}</section>
+				</div>
 			</div>
 		{:else if tab === 'files'}
 			<div class="stack">
+				{#if teamDocs.length > 0 || canCreateDoc}
+					<section class="card stack" id="team-docs">
+						<header class="tp-head">
+							<h2 class="section-title">Documents &amp; slides <span class="count">{teamDocs.length}</span></h2>
+							{#if canCreateDoc}
+								<button type="button" class="btn small" aria-haspopup="dialog" aria-controls="new-team-doc" use:opensDialog={'new-team-doc'}>+ New</button>
+							{/if}
+						</header>
+						{#if teamDocs.length > 0}
+							<ul class="tp-doc-list">
+								{#each teamDocs as d (d.id)}
+									<li>
+										<a href="/handbook/{d.slug}">
+											<span class="tp-doc-title">{d.title}</span>
+											<span class="tp-doc-badges">
+												{#if d.doc_kind === 'slides'}<span class="pill">{d.slide_count ? `${d.slide_count} ${d.slide_count === 1 ? 'slide' : 'slides'}` : 'Slides'}</span>{/if}
+												{#if d.audience === 'execs'}<span class="pill">Execs only</span>{/if}
+											</span>
+										</a>
+									</li>
+								{/each}
+							</ul>
+						{:else}
+							<p class="empty">No documents or slides yet.</p>
+						{/if}
+					</section>
+				{/if}
 				{#if data.canUploadFile || data.teamFiles.length > 0 || !data.library.length}
 				<section class="card stack" id="team-files">
 					<header class="tp-head">
@@ -553,4 +623,9 @@
 	.tp-doc-tabs { margin: 0; display: inline-flex; flex-wrap: wrap; gap: 2px; }
 	.tp-doc-tabs button { border: 0; background: transparent; color: var(--muted); font: 500 0.84rem/1.2 var(--sans); padding: 5px 10px; border-radius: 7px; cursor: pointer; }
 	.tp-doc-tabs button.on { background: var(--raised); color: var(--fg); font-weight: 600; }
+	.tp-doc-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+	.tp-doc-list a { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); text-decoration: none; font-weight: 500; }
+	.tp-doc-list a:hover { border-color: var(--line-strong); background: var(--raised); }
+	.tp-doc-title { min-width: 0; overflow-wrap: anywhere; }
+	.tp-doc-badges { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 </style>

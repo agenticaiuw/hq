@@ -623,7 +623,9 @@
 				<div class="tb-group">
 					{@render tbBtn('B', 'Bold (⌘B)', () => runToolbar((ed) => ed.chain().focus().toggleBold().run()), 'tb-bold', isActive('bold'))}
 					{@render tbBtn('I', 'Italic (⌘I)', () => runToolbar((ed) => ed.chain().focus().toggleItalic().run()), 'tb-italic', isActive('italic'))}
-					{@render tbBtn('H', 'Heading', () => runToolbar((ed) => ed.chain().focus().toggleHeading({ level: 3 }).run()), 'tb-text', isActive('heading', { level: 3 }))}
+					{@render tbBtn('Code', 'Inline code', () => runToolbar((ed) => ed.chain().focus().toggleCode().run()), 'tb-text', isActive('code'))}
+					{@render tbBtn('H2', 'Heading 2', () => runToolbar((ed) => ed.chain().focus().toggleHeading({ level: 2 }).run()), 'tb-text', isActive('heading', { level: 2 }))}
+					{@render tbBtn('H3', 'Heading 3', () => runToolbar((ed) => ed.chain().focus().toggleHeading({ level: 3 }).run()), 'tb-text', isActive('heading', { level: 3 }))}
 				</div>
 				<span class="tb-sep" aria-hidden="true"></span>
 				<div class="tb-group">

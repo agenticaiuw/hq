@@ -3,32 +3,28 @@ import { hmac, timingSafeEqualStr } from './auth.ts';
 import { clubTime, isDate, isTime } from '../dates.ts';
 import { canEditMeeting } from '../perm.ts';
 import {
-	sanitizeArticleHtml,
-	type MeetingSlide,
-	type RecordingSession,
-	type RecordingTimelineEvent,
-	type RecordingTrack,
-	type RecordingTrackKind,
-	type SlideKind
+	createOwnerSlide,
+	deleteOwnerSlide,
+	fetchArticleSnapshot,
+	listOwnerSlides,
+	reorderOwnerSlides,
+	saveOwnerSlideMedia,
+	streamR2Object,
+	updateOwnerSlide,
+	type SlideInput
+} from './slides.ts';
+import type {
+	MeetingSlide,
+	RecordingSession,
+	RecordingTimelineEvent,
+	RecordingTrack,
+	RecordingTrackKind
 } from '../meet.ts';
 import type { Env, MeetingRow, Viewer } from '../types.ts';
 
-const VALID_SLIDE_KINDS = new Set<SlideKind>(['title', 'article', 'video', 'image', 'embed']);
+export { fetchArticleSnapshot, streamR2Object };
+
 const VALID_TRACK_KINDS = new Set<RecordingTrackKind>(['camera', 'presentation', 'mix_audio', 'composite']);
-const MAX_MEDIA_BYTES = 120 * 1024 * 1024;
-const ALLOWED_MEDIA_EXT: Record<string, string> = {
-	'video/mp4': 'mp4',
-	'video/webm': 'webm',
-	'video/quicktime': 'mov',
-	'audio/webm': 'webm',
-	'audio/mp4': 'm4a',
-	'audio/mpeg': 'mp3',
-	'audio/ogg': 'ogg',
-	'image/png': 'png',
-	'image/jpeg': 'jpg',
-	'image/webp': 'webp',
-	'image/gif': 'gif'
-};
 
 
 export const MEET_OPEN_MINS_BEFORE = 5;
@@ -96,292 +92,23 @@ export async function loadMeetAccess(env: Env, viewer: Viewer | null, rawId: str
 	return null;
 }
 
-export async function listSlides(db: D1Database, meetingId: number): Promise<MeetingSlide[]> {
-	return all<MeetingSlide>(db, 'SELECT * FROM meeting_slides WHERE meeting_id = ? ORDER BY position ASC, created_at ASC, id ASC', meetingId).catch(() => []);
-}
+export const listSlides = (db: D1Database, meetingId: number): Promise<MeetingSlide[]> =>
+	listOwnerSlides(db, { kind: 'meeting', id: meetingId });
 
-export async function createSlide(
-	db: D1Database,
-	meetingId: number,
-	authorId: number | null,
-	input: {
-		kind?: string;
-		title?: string;
-		subtitle?: string;
-		body_html?: string;
-		source_url?: string;
-		source_label?: string;
-		media_key?: string;
-		media_type?: string;
-		poster_key?: string;
-		meta?: Record<string, unknown>;
-		position?: number;
-	}
-): Promise<MeetingSlide> {
-	const kind = VALID_SLIDE_KINDS.has(input.kind as SlideKind) ? (input.kind as SlideKind) : 'title';
-	const id = crypto.randomUUID();
-	const maxPos = (await first<{ p: number }>(db, 'SELECT COALESCE(MAX(position), -1) AS p FROM meeting_slides WHERE meeting_id = ?', meetingId))?.p ?? -1;
-	const position = typeof input.position === 'number' && Number.isFinite(input.position) ? Math.max(0, Math.floor(input.position)) : maxPos + 1;
-	const title = String(input.title ?? '').trim().slice(0, 240);
-	const subtitle = String(input.subtitle ?? '').trim().slice(0, 600);
-	const bodyHtml = sanitizeArticleHtml(String(input.body_html ?? '')).slice(0, 180_000);
-	const sourceUrl = safeHttpUrl(String(input.source_url ?? ''));
-	const sourceLabel = String(input.source_label ?? '').trim().slice(0, 120);
-	const mediaKey = sanitizeMediaKey(meetingId, String(input.media_key ?? ''));
-	const mediaType = String(input.media_type ?? '').trim().slice(0, 80);
-	const posterKey = sanitizeMediaKey(meetingId, String(input.poster_key ?? ''));
-	const metaJson = JSON.stringify(input.meta ?? {}).slice(0, 8000);
-	await run(
-		db,
-		`INSERT INTO meeting_slides (id, meeting_id, position, kind, title, subtitle, body_html, source_url, source_label, media_key, media_type, poster_key, meta_json, created_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, meetingId, position, kind, title, subtitle, bodyHtml, sourceUrl, sourceLabel, mediaKey, mediaType, posterKey, metaJson, authorId
-	);
-	return (await first<MeetingSlide>(db, 'SELECT * FROM meeting_slides WHERE id = ?', id))!;
-}
+export const createSlide = (db: D1Database, meetingId: number, authorId: number | null, input: SlideInput): Promise<MeetingSlide> =>
+	createOwnerSlide(db, { kind: 'meeting', id: meetingId }, authorId, input);
 
-export async function updateSlide(
-	db: D1Database,
-	meetingId: number,
-	slideId: string,
-	patch: {
-		kind?: string;
-		title?: string;
-		subtitle?: string;
-		body_html?: string;
-		source_url?: string;
-		source_label?: string;
-		media_key?: string;
-		media_type?: string;
-		poster_key?: string;
-		meta?: Record<string, unknown>;
-	}
-): Promise<MeetingSlide | null> {
-	const existing = await first<MeetingSlide>(db, 'SELECT * FROM meeting_slides WHERE id = ? AND meeting_id = ?', slideId, meetingId);
-	if (!existing) return null;
-	const kind = patch.kind && VALID_SLIDE_KINDS.has(patch.kind as SlideKind) ? (patch.kind as SlideKind) : existing.kind;
-	const title = typeof patch.title === 'string' ? patch.title.trim().slice(0, 240) : existing.title;
-	const subtitle = typeof patch.subtitle === 'string' ? patch.subtitle.trim().slice(0, 600) : existing.subtitle;
-	const bodyHtml = typeof patch.body_html === 'string' ? sanitizeArticleHtml(patch.body_html).slice(0, 180_000) : existing.body_html;
-	const sourceUrl = typeof patch.source_url === 'string' ? safeHttpUrl(patch.source_url) : existing.source_url;
-	const sourceLabel = typeof patch.source_label === 'string' ? patch.source_label.trim().slice(0, 120) : existing.source_label;
-	const mediaKey = typeof patch.media_key === 'string' ? sanitizeMediaKey(meetingId, patch.media_key) : existing.media_key;
-	const mediaType = typeof patch.media_type === 'string' ? patch.media_type.trim().slice(0, 80) : existing.media_type;
-	const posterKey = typeof patch.poster_key === 'string' ? sanitizeMediaKey(meetingId, patch.poster_key) : existing.poster_key;
-	const metaJson = patch.meta ? JSON.stringify(patch.meta).slice(0, 8000) : existing.meta_json;
-	await run(
-		db,
-		`UPDATE meeting_slides SET kind = ?, title = ?, subtitle = ?, body_html = ?, source_url = ?, source_label = ?, media_key = ?, media_type = ?, poster_key = ?, meta_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-		 WHERE id = ? AND meeting_id = ?`,
-		kind, title, subtitle, bodyHtml, sourceUrl, sourceLabel, mediaKey, mediaType, posterKey, metaJson, slideId, meetingId
-	);
-	return first<MeetingSlide>(db, 'SELECT * FROM meeting_slides WHERE id = ? AND meeting_id = ?', slideId, meetingId);
-}
+export const updateSlide = (db: D1Database, meetingId: number, slideId: string, patch: Omit<SlideInput, 'position'>): Promise<MeetingSlide | null> =>
+	updateOwnerSlide(db, { kind: 'meeting', id: meetingId }, slideId, patch);
 
-export async function reorderSlides(db: D1Database, meetingId: number, slideIds: string[]): Promise<void> {
-	const existing = await listSlides(db, meetingId);
-	const known = new Set(existing.map((s) => s.id));
-	const ordered = slideIds.filter((id) => known.has(id));
-	for (const s of existing) if (!ordered.includes(s.id)) ordered.push(s.id);
-	if (!ordered.length) return;
-	await db.batch(ordered.map((id, i) => db.prepare('UPDATE meeting_slides SET position = ? WHERE id = ? AND meeting_id = ?').bind(i, id, meetingId)));
-}
+export const reorderSlides = (db: D1Database, meetingId: number, slideIds: string[]): Promise<void> =>
+	reorderOwnerSlides(db, { kind: 'meeting', id: meetingId }, slideIds);
 
-export async function deleteSlide(env: Pick<Env, 'DB' | 'FILES'>, meetingId: number, slideId: string): Promise<boolean> {
-	const existing = await first<MeetingSlide>(env.DB, 'SELECT * FROM meeting_slides WHERE id = ? AND meeting_id = ?', slideId, meetingId);
-	if (!existing) return false;
-	await run(env.DB, 'DELETE FROM meeting_slides WHERE id = ? AND meeting_id = ?', slideId, meetingId);
-	for (const k of [existing.media_key, existing.poster_key]) {
-		if (k.startsWith(`meet-media/${meetingId}/`)) await env.FILES.delete(k).catch(() => {});
-	}
-	return true;
-}
+export const deleteSlide = (env: Pick<Env, 'DB' | 'FILES'>, meetingId: number, slideId: string): Promise<boolean> =>
+	deleteOwnerSlide(env, { kind: 'meeting', id: meetingId }, slideId);
 
-function safeHttpUrl(raw: string): string {
-	const t = raw.trim();
-	if (!t) return '';
-	try {
-		const u = new URL(t);
-		return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString().slice(0, 1000) : '';
-	} catch {
-		return '';
-	}
-}
-
-function sanitizeMediaKey(meetingId: number, raw: string): string {
-	const t = raw.trim();
-	if (!t) return '';
-	if (t.startsWith(`meet-media/${meetingId}/`) && /^[a-zA-Z0-9._/-]+$/.test(t) && !t.includes('..')) return t;
-	return safeHttpUrl(t);
-}
-
-function isBlockedHost(hostname: string): boolean {
-	const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-	if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return true;
-	if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return true;
-	if (h === '::1' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) return true;
-	return false;
-}
-
-/** Fetches a public article URL and extracts clean, dark-mode readable HTML so presenters can scroll natively inside the call. */
-export async function fetchArticleSnapshot(rawUrl: string): Promise<{
-	title: string;
-	subtitle: string;
-	source_label: string;
-	source_url: string;
-	body_html: string;
-}> {
-	const urlStr = safeHttpUrl(rawUrl);
-	if (!urlStr) throw new Error('Enter a valid https:// article URL.');
-	const u = new URL(urlStr);
-	if (isBlockedHost(u.hostname)) throw new Error('Private or local addresses cannot be imported.');
-
-	const res = await fetch(urlStr, {
-		headers: {
-			'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-			Accept: 'text/html,application/xhtml+xml'
-		},
-		redirect: 'follow'
-	});
-	if (!res.ok) throw new Error(`Could not fetch article (HTTP ${res.status}).`);
-	const finalUrl = res.url || urlStr;
-	if (isBlockedHost(new URL(finalUrl).hostname)) throw new Error('Redirected to blocked host.');
-	const rawHtml = (await res.text()).slice(0, 1_500_000);
-
-	const title =
-		extractMeta(rawHtml, 'og:title') ||
-		extractTagText(rawHtml, 'h1') ||
-		extractTagText(rawHtml, 'title') ||
-		u.hostname;
-	const subtitle = extractMeta(rawHtml, 'og:description') || extractMeta(rawHtml, 'description') || '';
-	const sourceLabel = extractMeta(rawHtml, 'og:site_name') || u.hostname.replace(/^www\./i, '');
-	const ogImage = resolveUrl(extractMeta(rawHtml, 'og:image'), finalUrl);
-
-	const mainMatch = /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(rawHtml) || /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(rawHtml) || /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(rawHtml);
-	let chunk = mainMatch ? mainMatch[1] : rawHtml;
-	// Strip chrome blocks before extracting readable content.
-	chunk = chunk.replace(/<(script|style|noscript|nav|footer|aside|form|svg|button|iframe)\b[\s\S]*?<\/\1>/gi, '');
-	// Resolve relative img/link URLs to absolute https URLs.
-	chunk = chunk.replace(/\b(src|href)=["']([^"']+)["']/gi, (_, attr: string, val: string) => {
-		const abs = resolveUrl(val, finalUrl);
-		return abs ? `${attr}="${abs}"` : '';
-	});
-
-	let clean = sanitizeArticleHtml(chunk).replace(/\s{3,}/g, ' ').trim();
-	if (ogImage && !clean.includes(ogImage)) {
-		clean = `<figure><img src="${ogImage}" alt="${title.replace(/"/g, '&quot;')}" /></figure>\n${clean}`;
-	}
-	if (clean.replace(/<[^>]+>/g, '').trim().length < 40) {
-		throw new Error('Could not extract readable text from that page — paste the article text instead.');
-	}
-	return {
-		title: decodeEntities(title).slice(0, 220),
-		subtitle: decodeEntities(subtitle).slice(0, 500),
-		source_label: decodeEntities(sourceLabel).slice(0, 100),
-		source_url: finalUrl.slice(0, 1000),
-		body_html: clean.slice(0, 160_000)
-	};
-}
-
-function decodeEntities(s: string): string {
-	return s
-		.replace(/&amp;/g, '&')
-		.replace(/&quot;/g, '"')
-		.replace(/&#39;|&apos;/g, "'")
-		.replace(/&lt;/g, '<')
-		.replace(/&gt;/g, '>')
-		.replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)))
-		.replace(/\s+/g, ' ')
-		.trim();
-}
-
-function extractMeta(html: string, name: string): string {
-	const escName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	const m =
-		new RegExp(`<meta\\b[^>]*?(?:property|name)=["']${escName}["'][^>]*?content=["']([^"']+)["']`, 'i').exec(html) ||
-		new RegExp(`<meta\\b[^>]*?content=["']([^"']+)["'][^>]*?(?:property|name)=["']${escName}["']`, 'i').exec(html);
-	return m ? decodeEntities(m[1]) : '';
-}
-
-function extractTagText(html: string, tag: string): string {
-	const m = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i').exec(html);
-	return m ? decodeEntities(m[1].replace(/<[^>]+>/g, ' ')) : '';
-}
-
-function resolveUrl(val: string, base: string): string {
-	if (!val || val.startsWith('data:') || val.startsWith('javascript:')) return '';
-	try {
-		const u = new URL(decodeEntities(val), base);
-		return u.protocol === 'https:' ? u.toString() : '';
-	} catch {
-		return '';
-	}
-}
-
-export async function saveSlideMedia(env: Pick<Env, 'FILES'>, meetingId: number, file: File): Promise<{ key: string; mediaType: string; size: number }> {
-	const baseType = (file.type || '').split(';')[0].trim().toLowerCase();
-	const ext = ALLOWED_MEDIA_EXT[baseType];
-	if (!ext) throw new Error('Unsupported file type. Upload MP4, WebM, MOV, PNG, JPG, WebP, or GIF.');
-	if (!file.size || file.size > MAX_MEDIA_BYTES) throw new Error('File must be between 1 B and 120 MB.');
-	const key = `meet-media/${meetingId}/${crypto.randomUUID()}.${ext}`;
-	await env.FILES.put(key, await file.arrayBuffer(), { httpMetadata: { contentType: baseType } });
-	return { key, mediaType: baseType, size: file.size };
-}
-
-/** Streams an R2 object with HTTP 206 Range support for smooth video/audio seeking in Chrome & Safari. */
-export async function streamR2Object(
-	bucket: R2Bucket,
-	key: string,
-	request: Request,
-	opts?: { contentType?: string; downloadName?: string; cacheControl?: string }
-): Promise<Response> {
-	const rangeHeader = request.headers.get('range');
-	if (rangeHeader) {
-		const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
-		if (m) {
-			const head = await bucket.head(key);
-			if (!head) return new Response('Not found', { status: 404 });
-			const total = head.size;
-			if (total === 0) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */0' } });
-			let start = m[1] ? Number(m[1]) : 0;
-			let end = m[2] ? Number(m[2]) : total - 1;
-			if (!m[1] && m[2]) {
-				const suffix = Number(m[2]);
-				start = Math.max(0, total - suffix);
-				end = total - 1;
-			}
-			if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || end < start) {
-				return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } });
-			}
-			end = Math.min(end, total - 1);
-			const length = end - start + 1;
-			const obj = await bucket.get(key, { range: { offset: start, length } });
-			if (!obj) return new Response('Not found', { status: 404 });
-			const headers = mediaHeaders(opts?.contentType || obj.httpMetadata?.contentType || 'application/octet-stream', length, opts);
-			headers.set('Content-Range', `bytes ${start}-${end}/${total}`);
-			return new Response(obj.body, { status: 206, headers });
-		}
-	}
-	const obj = await bucket.get(key);
-	if (!obj) return new Response('Not found', { status: 404 });
-	const headers = mediaHeaders(opts?.contentType || obj.httpMetadata?.contentType || 'application/octet-stream', obj.size, opts);
-	return new Response(obj.body, { status: 200, headers });
-}
-
-function mediaHeaders(contentType: string, length: number, opts?: { downloadName?: string; cacheControl?: string }): Headers {
-	const headers = new Headers({
-		'Content-Type': contentType,
-		'Content-Length': String(length),
-		'Accept-Ranges': 'bytes',
-		'Cache-Control': opts?.cacheControl ?? 'private, max-age=3600',
-		'X-Content-Type-Options': 'nosniff'
-	});
-	if (opts?.downloadName) {
-		const encoded = encodeURIComponent(opts.downloadName).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16));
-		headers.set('Content-Disposition', `attachment; filename*=UTF-8''${encoded}`);
-	}
-	return headers;
-}
+export const saveSlideMedia = (env: Pick<Env, 'FILES'>, meetingId: number, file: File): Promise<{ key: string; mediaType: string; size: number }> =>
+	saveOwnerSlideMedia(env, { kind: 'meeting', id: meetingId }, file);
 
 // ---------- Multi-track ISO recording sessions in Cloudflare R2 ----------
 

@@ -14,6 +14,7 @@
 	import KnowledgeSocial from '$lib/components/KnowledgeSocial.svelte';
 	import Markdown from '$lib/components/Markdown.svelte';
 	import PageHead from '$lib/components/PageHead.svelte';
+	import SlideDeckStage from '$lib/components/slides/SlideDeckStage.svelte';
 	import TeamStructure from '$lib/components/TeamStructure.svelte';
 	import { formatTimestamp } from '$lib/dates';
 	import { hasDocTabs, parseDocTabs, serializeDocTabs, type DocTab } from '$lib/doc-html';
@@ -28,8 +29,10 @@
 	const canEdit = $derived(data.editable && !data.old);
 	const exec = $derived(isExec(data.viewer));
 	const canEditSettings = $derived(exec && !data.old);
+	const isSlides = $derived(data.docKind === 'slides');
+	const backTeam = $derived(data.team ?? data.ownerTeam);
 	const hasBlocks = $derived(data.fields.length > 0 || !!data.teamWebsite);
-	const editingText = $derived(canEdit && (page.url.searchParams.has('edit') || !!form?.duplicate));
+	const editingText = $derived(!isSlides && canEdit && (page.url.searchParams.has('edit') || !!form?.duplicate));
 	const editingLayout = $derived(canEditSettings && (page.url.searchParams.has('layout') || !!form?.layoutErrors));
 	const editing = $derived(editingText || editingLayout);
 	const t = $derived(data.terminology);
@@ -206,18 +209,18 @@
 </script>
 
 <div class="kb-crumb">
-	{#if data.team && data.team.name.toLowerCase() !== p.title.toLowerCase()}<a class="hint" href="/teams/{data.team.id}">← {data.team.name}</a><span class="hint" aria-hidden="true">/</span>{/if}
+	{#if backTeam && backTeam.name.toLowerCase() !== p.title.toLowerCase()}<a class="hint" href="/teams/{backTeam.id}">← {backTeam.name}</a><span class="hint" aria-hidden="true">/</span>{/if}
 	<a class="hint" href="/handbook">← {t.hubLabel}</a>
 </div>
 
-<PageHead eyebrow={p.area} title={p.title} sub={p.audience === 'execs' ? 'Execs only' : undefined}>
+<PageHead eyebrow={isSlides ? 'Slides' : backTeam && p.area.toLowerCase() === backTeam.name.toLowerCase() ? undefined : p.area} title={p.title} sub={p.audience === 'execs' ? 'Execs only' : undefined}>
 	{#snippet actions()}
 		{#if editing}
 			<a class="btn ghost" href={currentTabs.length > 1 ? `${here}?tab=${encodeURIComponent(currentTab.id)}` : here} onclick={confirmDiscard}>Done</a>
 		{:else}
 			{#if data.team && !data.old}<a class="btn" href="/teams/{data.team.id}/document.md" download data-sveltekit-reload>Download .md</a>{/if}
 			{#if canEditSettings}<a class="btn ghost" href="{here}?layout">Settings</a>{/if}
-			{#if canEdit && !hasBlocks}<a class="btn primary" href="{here}?edit{currentTabs.length > 1 ? `&tab=${encodeURIComponent(currentTab.id)}` : ''}">Edit</a>{/if}
+			{#if canEdit && !hasBlocks && !isSlides}<a class="btn primary" href="{here}?edit{currentTabs.length > 1 ? `&tab=${encodeURIComponent(currentTab.id)}` : ''}">Edit</a>{/if}
 		{/if}
 	{/snippet}
 </PageHead>
@@ -278,6 +281,8 @@
 			</form>
 		{/if}
 	</div>
+{:else if isSlides}
+	<SlideDeckStage slug={p.slug} title={p.title} initialSlides={data.slides} canEdit={canEdit} />
 {:else if editingText}
 	<div class="doc-shell" class:has-rail={showTabRail}>
 		{#if showTabRail}{@render tabRail(true)}{/if}
@@ -309,7 +314,7 @@
 					{:then { default: AgendaDocEditor }}
 						<AgendaDocEditor
 							mode="doc"
-							teamId={data.team?.id ?? 0}
+							teamId={p.owner_team_id ?? data.team?.id ?? 0}
 							value={currentTab.body}
 							placeholder="Start writing… (type / to insert links or formatting)"
 							onChange={(html, imm) => onTabBodyChange(currentTab.id, html, imm)}

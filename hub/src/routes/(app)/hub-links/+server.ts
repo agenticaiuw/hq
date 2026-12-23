@@ -28,6 +28,7 @@ const INTENT: Record<string, HubLinkItem['kind'][]> = {
 	page: ['page', 'kb'], tab: ['page'], email: ['email', 'page'], emails: ['email', 'page'], mail: ['email', 'page'], inbox: ['email', 'page'],
 	meeting: ['meeting', 'page'], meetings: ['meeting', 'page'], file: ['file', 'page'], files: ['file', 'page'], photo: ['file', 'page'], photos: ['file', 'page'],
 	doc: ['kb', 'page'], docs: ['kb', 'page'], handbook: ['kb', 'page'], kb: ['kb', 'page'],
+	slide: ['kb', 'page'], slides: ['kb', 'page'], deck: ['kb', 'page'], presentation: ['kb', 'page'],
 	decision: ['decision', 'page'], decisions: ['decision', 'page'], rule: ['decision', 'kb'], rules: ['decision', 'kb'], policy: ['decision', 'kb'],
 	announcement: ['announcement', 'page'], announcements: ['announcement', 'page'],
 	github: ['github', 'code', 'page'], pr: ['github'], prs: ['github'], pull: ['github'], issue: ['github'], issues: ['github'], repo: ['code', 'github'], code: ['code', 'github'], commit: ['code', 'github'], hive: ['code', 'github', 'kb', 'page'],
@@ -172,8 +173,14 @@ export const GET: RequestHandler = async ({ url, locals: { env, viewer: v } }) =
 				: []),
 			...kbPages.map((k) => {
 				const isTeamDoc = k.team_id != null;
+				const isSlides = k.doc_kind === 'slides';
 				const title = isTeamDoc && !/(document|doc|page)$/i.test(k.title.trim()) ? `${k.title} Team Document` : k.title;
-				return { kind: 'kb' as const, id: k.slug, title, subtitle: isTeamDoc ? 'Team document' : `Knowledge base${k.area ? ` · ${k.area}` : ''}`, href: `/handbook/${k.slug}` };
+				const subtitle = isSlides
+					? `Slide deck${k.area ? ` · ${k.area}` : ''}`
+					: isTeamDoc
+						? 'Team document'
+						: `Knowledge base${k.area ? ` · ${k.area}` : ''}`;
+				return { kind: 'kb' as const, id: k.slug, title, subtitle, href: `/handbook/${k.slug}` };
 			})
 		],
 		decision: decisions.map((d) => ({ kind: 'decision', id: String(d.id), title: d.title, subtitle: [statusLabel(d.status), scopeLabel(d), formatVoteSummary(d.vote_summary)].filter(Boolean).join(' · '), href: `/decisions/${d.id}` })),
