@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import PageHead from '$lib/components/PageHead.svelte';
 	import { formatTimestamp } from '$lib/dates';
+	import { OUTREACH_LABEL } from '$lib/ui';
 	import type { HistoryEntry } from './+page.server';
 	import type { PageData } from './$types';
 
@@ -10,7 +11,7 @@
 	let filter = $state<Filter>('all');
 	let query = $state('');
 
-	const TABS: [Filter, string][] = [['all', 'All'], ['outreach', 'Outreach'], ['knowledge', 'Knowledge base'], ['meeting', 'Meetings'], ['task', 'Tasks'], ['other', 'Other']];
+	const TABS: [Filter, string][] = [['all', 'All'], ['outreach', OUTREACH_LABEL], ['knowledge', 'Knowledge base'], ['meeting', 'Meetings'], ['task', 'Tasks'], ['other', 'Other']];
 	const counts = $derived.by(() => {
 		const c: Record<Filter, number> = { all: data.entries.length, outreach: 0, knowledge: 0, meeting: 0, task: 0, other: 0 };
 		for (const e of data.entries) c[e.category] += 1;
@@ -51,7 +52,7 @@
 							{#if e.payloadPreview}<p class="muted small" style="margin:2px 0 0;overflow-wrap:anywhere;">{e.payloadPreview}</p>{/if}
 						</div>
 						{#if e.restorable}
-							<form method="post" action="?/restoreOutreach" use:enhance onsubmit={(ev) => !confirm('Restore this Outreach record to before this edit?') && ev.preventDefault()}>
+							<form method="post" action="?/restoreOutreach" use:enhance onsubmit={(ev) => !confirm(`Restore this ${OUTREACH_LABEL} record to before this edit?`) && ev.preventDefault()}>
 								<input type="hidden" name="history_id" value={e.history_id} />
 								<button class="btn small">Restore</button>
 							</form>
@@ -68,7 +69,7 @@
 <style>
 	.h-ctl { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; }
 	.h-tabs { display: inline-flex; flex-wrap: wrap; padding: 2px; gap: 2px; }
-	.h-tabs button { border: 0; background: transparent; color: var(--muted); font: 600 0.8rem/1.2 var(--sans); padding: 6px 10px; border-radius: 7px; cursor: pointer; }
+	.h-tabs button { border: 0; background: transparent; color: var(--muted); font: 600 0.8rem/1.2 var(--sans); padding: 6px 10px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
 	.h-tabs button.active { background: var(--raised); color: var(--fg); }
 	.h-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 	.h-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 45%, var(--bg)); }

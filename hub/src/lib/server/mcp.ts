@@ -706,21 +706,21 @@ const TOOLS: ToolEntry[] = [
 	post('remove_knowledge_page', 'Soft-remove a Knowledge Base page (execs only).',
 		{ slug: S() }, ['slug'], (a) => [`/handbook/${encodeURIComponent(reqStr(a, 'slug', 120))}?/remove`], isExec),
 
-	// ---------- Business / Exec: Outreach Contacts ----------
-	def('list_contacts', 'List or search external outreach contacts (execs and Business team only).',
+	// ---------- Business / Exec: Outreach/Grants ----------
+	def('list_contacts', 'List or search Outreach/Grants entries (execs and Business team only).',
 		{ q: S('Optional search query'), status: S('Optional exact status filter'), kind: S('Optional exact kind filter') }, null,
 		async (env, _v, args) => {
 			const rows = await listOutreach(env.DB, { q: s(args.q, 100), status: s(args.status, 80), kind: s(args.kind, 80) });
 			return { count: rows.length, contacts: rows };
 		}, canRunBusiness),
 
-	def('get_contact', 'Get one outreach contact by ID (execs and Business team only).', { id: I() }, ['id'], async (env, _v, args) => {
+	def('get_contact', 'Get one Outreach/Grants entry by ID (execs and Business team only).', { id: I() }, ['id'], async (env, _v, args) => {
 		const row = await outreachById(env.DB, reqId(args));
 		if (!row) throw new Error('Contact not found.');
 		return { contact: row, url: `${env.APP_URL}/outreach/${row.id}` };
 	}, canRunBusiness),
 
-	def('create_contact', 'Add a new external outreach contact (execs and Business team only).', OUTREACH_PROPS, null, async (env, v, args) => {
+	def('create_contact', 'Add a new Outreach/Grants entry (execs and Business team only).', OUTREACH_PROPS, null, async (env, v, args) => {
 		const form: Record<string, string> = {};
 		for (const [k, val] of Object.entries(args)) if (typeof val === 'string') form[k] = val;
 		const { values, error } = readOutreach(form);
@@ -737,7 +737,7 @@ const TOOLS: ToolEntry[] = [
 		return { id, url: `${env.APP_URL}/outreach/${id}` };
 	}, canRunBusiness),
 
-	def('update_contact', 'Update an outreach contact (execs and Business team only).',
+	def('update_contact', 'Update an Outreach/Grants entry (execs and Business team only).',
 		{ id: I(), fields: O(`Fields to update (${CONTACT_FIELDS.join(', ')})`) }, ['id', 'fields'],
 		async (env, _v, args, dispatch) => {
 			const cid = reqId(args);
@@ -748,10 +748,10 @@ const TOOLS: ToolEntry[] = [
 			return dispatch(`/outreach/${cid}?/save`, { ...base, ...strRecord(args.fields) });
 		}, canRunBusiness),
 
-	post('delete_contact', 'Delete a single outreach contact by ID (execs and Business team only).',
+	post('delete_contact', 'Delete a single Outreach/Grants entry by ID (execs and Business team only).',
 		{ id: I() }, ['id'], (a) => [`/outreach/${reqId(a)}?/delete`], canRunBusiness),
 
-	def('bulk_update_contacts', 'Bulk update status, priority, kind, owner, or region across multiple contacts (execs and Business team only).',
+	def('bulk_update_contacts', 'Bulk update status, priority, kind, owner, or region across multiple Outreach/Grants entries (execs and Business team only).',
 		{ ids: A('integer', 'Contact IDs to update'), field: E(['status', 'priority', 'kind', 'owner', 'region']), value: S('New value (empty string clears)') },
 		['ids', 'field', 'value'], async (env, v, args) => {
 			const ids = reqIds(args), field = s(args.field, 40);
@@ -770,7 +770,7 @@ const TOOLS: ToolEntry[] = [
 			return { updated, field };
 		}, canRunBusiness),
 
-	def('bulk_delete_contacts', 'Delete multiple outreach contacts by ID (execs and Business team only).',
+	def('bulk_delete_contacts', 'Delete multiple Outreach/Grants entries by ID (execs and Business team only).',
 		{ ids: A('integer', 'Contact IDs to delete') }, ['ids'], async (env, v, args) => {
 			const ids = reqIds(args);
 			const befores = await Promise.all(ids.map((id) => snapshotOutreach(env.DB, id)));

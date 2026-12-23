@@ -2,7 +2,7 @@
 	import { page } from '$app/state';
 	import { submitOnSelect } from '$lib/actions.js';
 	import type { BulkField, ContactsSection } from '$lib/server/outreach';
-	import { isPriorityOutreach, outreachStatusTone } from '$lib/ui';
+	import { isPriorityOutreach, OUTREACH_LABEL, outreachStatusTone } from '$lib/ui';
 	import OutreachFields from './OutreachFields.svelte';
 
 	let { data, root }: { data: ContactsSection; root: string } = $props();
@@ -56,7 +56,7 @@
 
 <section class="stack" id="contacts">
 	<div class="c-head">
-		<h2 class="section-title" style="margin:0;">Outreach <span class="count">{displayedRows.length}</span></h2>
+		<h2 class="section-title" style="margin:0;">{OUTREACH_LABEL} <span class="count">{displayedRows.length}</span></h2>
 		<div class="row" style="flex-wrap:wrap;">
 			<div class="seg c-switch" role="group" aria-label="Filter view">
 				<button type="button" class:active={viewMode === 'priority'} onclick={() => (viewMode = 'priority')}>Priority ({outcomeRows.length})</button>
@@ -81,7 +81,7 @@
 			<option value="" selected={!f.kind}>All types</option>
 			{#each data.options.kinds as k (k)}<option value={k} selected={f.kind === k}>{k}</option>{/each}
 		</select>
-		<input type="search" name="contact_q" value={f.q} placeholder="Search outreach…" aria-label="Search outreach" />
+		<input type="search" name="contact_q" value={f.q} placeholder="Search {OUTREACH_LABEL}…" aria-label="Search {OUTREACH_LABEL}" />
 		<button class="btn js-hide">Filter</button>
 	</form>
 	{#if selecting}
@@ -168,10 +168,10 @@
 			</table>
 		</div>
 	{:else}
-		<p class="empty">{filtered ? 'No contacts match.' : 'Nothing here yet.'}</p>
+		<p class="empty">{filtered ? 'No entries match.' : 'Nothing here yet.'}</p>
 	{/if}
 	<details class="card disclose">
-		<summary>Add outreach</summary>
+		<summary>Add outreach/grant</summary>
 		<form method="post" action="/outreach?/add" class="stack">
 			<OutreachFields options={data.options} />
 			<div><button class="btn primary">Add</button></div>

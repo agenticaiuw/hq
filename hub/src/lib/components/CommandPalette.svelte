@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { OUTREACH_LABEL } from '$lib/ui';
 	import Markdown from './Markdown.svelte';
 	import type { HubLinkItem } from '../../routes/(app)/hub-links/+server';
 
@@ -33,7 +34,7 @@
 	const LABELS: Record<HubLinkItem['kind'], string> = {
 		page: 'Page', person: 'Person', team: 'Team', subteam: 'Subteam', kb: 'Document',
 		decision: 'Decision', announcement: 'Announcement', github: 'GitHub', code: 'Code', discord: 'Discord', task: 'Task', board: 'Unassigned', meeting: 'Meeting',
-		update: 'Update', email: 'Email', contact: 'Outreach', file: 'File'
+		update: 'Update', email: 'Email', contact: OUTREACH_LABEL, file: 'File'
 	};
 
 	type Row = { type: 'item'; item: HubLinkItem } | { type: 'semantic'; q: string };
@@ -208,7 +209,7 @@
 	.cmdk-item-title, .cmdk-item-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.cmdk-item-title { font-weight: 600; font-size: .92rem; }
 	.cmdk-item-sub { font-size: .78rem; color: var(--muted); }
-	.cmdk-badge { flex-shrink: 0; font-size: .72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--raised); color: var(--muted); border: 1px solid var(--line); }
+	.cmdk-badge { flex-shrink: 0; white-space: nowrap; font-size: .72rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--raised); color: var(--muted); border: 1px solid var(--line); }
 	.cmdk-empty { margin: 0; padding: 16px 12px; font-size: .88rem; color: var(--muted); }
 	.cmdk-ai-body { padding: 14px 16px 18px; display: flex; flex-direction: column; gap: 10px; max-height: 420px; overflow-y: auto; }
 	.cmdk-ai-steps { display: flex; flex-wrap: wrap; gap: 6px; }

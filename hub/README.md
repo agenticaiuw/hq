@@ -7,7 +7,7 @@ All-in-one club workspace running on Cloudflare Workers, D1, R2, Durable Objects
 - **Meetings & Events**: live agendas, embedded Ask/Vote blocks, WebRTC calls (`MeetingRoom` DO), QR check-in, recurring series, and summary-to-decisions sync.
 - **Tasks & Team Boards**: team-scoped individual tasks and shared team cards, smart 3-email reminder cadence (assigned, pre-deadline, overdue), and one-click signed `Mark done` links.
 - **Knowledge Base & Decisions**: multi-tab rich docs, signed commit history, majority-vote governance (`Yes / Refine / No`), and public Handbook fields that drive `agenticaiuw.com`.
-- **Shared Email (`/email`) & Outreach**: threaded `@agenticaiuw.com` inbox via Cloudflare Email Routing/Sending, scheduled sends, and Business team CRM.
+- **Shared Email (`/email`) & Outreach/Grants**: threaded `@agenticaiuw.com` inbox via Cloudflare Email Routing/Sending, scheduled sends, and Business team Outreach/Grants.
 - **Integrations & MCP (`/mcp`)**: Discord role sync & channel archive, GitHub org/PR/code mirror, semantic search (`@cf/google/embeddinggemma-300m`), and Streamable HTTP MCP server for agents.
 
 Sign-in uses emailed 6-digit codes or passkeys (WebAuthn). Exec teams, exec meetings, private Discord channels, private GitHub repos, and shared email are strictly role-gated.

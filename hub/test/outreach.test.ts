@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { addOutreach, bulkDeleteOutreach, bulkUpdateOutreach, isBulkField, listOutreach, parseOutreachIds } from '../src/lib/server/outreach.ts';
+import { OUTREACH_LABEL } from '../src/lib/ui.ts';
 
 function fakeDb() {
 	const sql = new DatabaseSync(':memory:');
@@ -109,4 +110,8 @@ test('bulkDeleteOutreach removes selected contacts across chunks and keeps unsel
 	const remaining = await listOutreach(db, { q: '', status: '', kind: '' });
 	assert.equal(remaining.length, 5);
 	assert.deepEqual(remaining.map((r) => r.id).sort((a, b) => a - b), ids.slice(90));
+});
+
+test('OUTREACH_LABEL uses Outreach/Grants as the single canonical label', () => {
+	assert.equal(OUTREACH_LABEL, 'Outreach/Grants');
 });

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import type { DecisionTargetOption } from '$lib/decisions';
+	import { OUTREACH_LABEL } from '$lib/ui';
 	import type { HubLinkItem } from '../../routes/(app)/hub-links/+server';
 	import MemberSelect from './MemberSelect.svelte';
 	import WhenInput from './WhenInput.svelte';
@@ -84,7 +85,7 @@
 
 	const KIND_LABELS: Record<HubLinkItem['kind'], string> = {
 		page: 'Page', person: 'Person', team: 'Team', subteam: 'Subteam', kb: 'Document', decision: 'Decision',
-		announcement: 'Announcement', github: 'GitHub', code: 'Code', discord: 'Discord', task: 'Task', board: 'Unassigned', meeting: 'Meeting', update: 'Update', email: 'Email', contact: 'Outreach', file: 'File'
+		announcement: 'Announcement', github: 'GitHub', code: 'Code', discord: 'Discord', task: 'Task', board: 'Unassigned', meeting: 'Meeting', update: 'Update', email: 'Email', contact: OUTREACH_LABEL, file: 'File'
 	};
 
 	let activeIdx = $state(0), subView = $state<'menu' | 'action' | 'board' | 'record-decision' | 'live-decision' | 'carry' | 'ai' | 'meetings'>('menu');
@@ -490,7 +491,7 @@
 	.slash-item-main { display: flex; flex-direction: column; min-width: 0; }
 	.slash-item-title { font-weight: 600; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.slash-item-hint { font-size: 0.78rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-	.slash-badge { flex-shrink: 0; font-size: 0.72rem; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--raised); color: var(--muted); border: 1px solid var(--line); }
+	.slash-badge { flex-shrink: 0; white-space: nowrap; font-size: 0.72rem; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--raised); color: var(--muted); border: 1px solid var(--line); }
 	.slash-empty { margin: 0; padding: 12px; font-size: 0.85rem; color: var(--muted); }
 	.slash-form { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px 12px; }
 	.slash-form > .slash-head { margin: -10px -12px 0; }

@@ -8,6 +8,7 @@ import { listVisibleDecisions } from '$lib/server/decisions';
 import { semanticSearchHub, syncHubEmbeddings, type EmbedKind } from '$lib/server/embeddings';
 import { pagesFor as kbPagesFor } from '$lib/server/knowledge';
 import { SECTIONS } from '$lib/server/site';
+import { OUTREACH_LABEL } from '$lib/ui';
 import type { RequestHandler } from './$types';
 
 export type HubLinkItem = {
@@ -23,7 +24,7 @@ const STOP = new Set('the a an of in on for to at by within inside about with fr
 const PAGE_STOP = new Set('the a an of in on for to within inside page tab link'.split(' '));
 const INTENT: Record<string, HubLinkItem['kind'][]> = {
 	task: ['task', 'board'], tasks: ['task', 'board'], todo: ['task', 'board'], todos: ['task', 'board'], action: ['task', 'board'], board: ['board', 'task'],
-	outreach: ['page', 'contact'], contact: ['contact', 'page'], contacts: ['contact', 'page'], grant: ['contact', 'page'], grants: ['contact', 'page'], sponsor: ['contact', 'page'], sponsors: ['contact', 'page'],
+	outreach: ['page', 'contact'], crm: ['page', 'contact'], contact: ['contact', 'page'], contacts: ['contact', 'page'], grant: ['contact', 'page'], grants: ['contact', 'page'], sponsor: ['contact', 'page'], sponsors: ['contact', 'page'],
 	page: ['page', 'kb'], tab: ['page'], email: ['email', 'page'], emails: ['email', 'page'], mail: ['email', 'page'], inbox: ['email', 'page'],
 	meeting: ['meeting', 'page'], meetings: ['meeting', 'page'], file: ['file', 'page'], files: ['file', 'page'], photo: ['file', 'page'], photos: ['file', 'page'],
 	doc: ['kb', 'page'], docs: ['kb', 'page'], handbook: ['kb', 'page'], kb: ['kb', 'page'],
@@ -56,7 +57,7 @@ const HUB_PAGES: { id: string; title: string; subtitle: string; href: string; kw
 ];
 
 const TEAM_TABS = [
-	{ key: 'contacts', label: 'Outreach', kw: 'outreach grants contacts sponsors partners crm funding', biz: true },
+	{ key: 'contacts', label: OUTREACH_LABEL, kw: 'outreach grants contacts sponsors partners crm funding', biz: true },
 	{ key: 'tasks', label: 'Tasks', kw: 'tasks board kanban unassigned backlog' },
 	{ key: 'docs', label: 'Document', kw: 'docs document handbook wiki notes' },
 	{ key: 'meetings', label: 'Meetings', kw: 'meetings schedule agendas' },
@@ -160,7 +161,7 @@ export const GET: RequestHandler = async ({ url, locals: { env, viewer: v } }) =
 		person: people.map((p) => ({ kind: 'person', id: String(p.id), title: p.name, subtitle: [p.title, exec ? p.email : ''].filter(Boolean).join(' · '), href: `/people/${p.id}` })),
 		team: teams.map((t) => ({ kind: 'team', id: String(t.id), title: t.name, subtitle: t.kind === 'exec' ? 'Exec team' : 'Team', href: `/teams/${t.id}` })),
 		subteam: subteams.map((s) => ({ kind: 'subteam', id: String(s.id), title: `${s.team_name} · ${s.name}`, subtitle: `Subteam of ${s.team_name}`, href: `/teams/${s.team_id}/subteams/${s.id}` })),
-		contact: contacts.map((c) => ({ kind: 'contact', id: String(c.id), title: c.organization && c.name ? `${c.organization} (${c.name})` : c.organization || c.name, subtitle: [c.scope, c.kind, c.status, c.amount].filter(Boolean).join(' · ') || 'Outreach', href: `/outreach/${c.id}` })),
+		contact: contacts.map((c) => ({ kind: 'contact', id: String(c.id), title: c.organization && c.name ? `${c.organization} (${c.name})` : c.organization || c.name, subtitle: [c.scope, c.kind, c.status, c.amount].filter(Boolean).join(' · ') || OUTREACH_LABEL, href: `/outreach/${c.id}` })),
 		kb: [
 			...(tokens.length && siteVarRows.length
 				? SECTIONS.flatMap((sec) => {

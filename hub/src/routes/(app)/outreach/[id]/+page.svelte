@@ -8,7 +8,7 @@
 	import Fields from '$lib/components/OutreachFields.svelte';
 	import WhenInput from '$lib/components/WhenInput.svelte';
 	import { formatTimestamp } from '$lib/dates';
-	import { outreachStatusTone } from '$lib/ui';
+	import { OUTREACH_LABEL, outreachStatusTone } from '$lib/ui';
 	import type { HubLinkItem } from '../../hub-links/+server';
 	import type { PageData } from './$types';
 
@@ -251,7 +251,7 @@
 <header class="detail-head">
 	<div class="detail-head-main">
 		<div>
-			<p class="eyebrow"><a href="/outreach" style="color:inherit;text-decoration:none;">Outreach</a></p>
+			<p class="eyebrow"><a href="/outreach" style="color:inherit;text-decoration:none;">{OUTREACH_LABEL}</a></p>
 			<h1>{r.organization || r.name}</h1>
 		</div>
 		<div class="actions">
@@ -289,7 +289,7 @@
 				</div>
 			</form>
 			<div style="display:flex;justify-content:flex-end;padding-top:8px;border-top:1px solid var(--line);">
-				<form method="post" action="?/delete" class="inline" data-confirm="Delete this outreach entry?"><button class="link-btn small muted">Delete entry</button></form>
+				<form method="post" action="?/delete" class="inline" data-confirm="Delete this {OUTREACH_LABEL} entry?"><button class="link-btn small muted">Delete entry</button></form>
 			</div>
 		</div>
 	{:else if r.amount || contactEmails.length || data.href || r.outcome || r.notes}

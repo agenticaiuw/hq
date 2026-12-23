@@ -3,6 +3,7 @@ import { formatDate } from '$lib/dates';
 import { labelFor, listRecentHistory, restoreOutreachSnapshot, type EditHistoryRow, type HistoryLabel, type OutreachSnapshot, type Ref, type RefType } from '$lib/server/history';
 import { isExec } from '$lib/perm';
 import { all, first } from '$lib/server/db';
+import { OUTREACH_LABEL } from '$lib/ui';
 import type { Actions, PageServerLoad } from './$types';
 
 export type HistoryEntry = {
@@ -20,7 +21,7 @@ const NAMES: Record<RefType, string> = {
 	person: 'SELECT id, name FROM members', email: 'SELECT id, subject AS name FROM inbox_threads'
 };
 const CATS: Record<string, [HistoryEntry['category'], string]> = {
-	outreach: ['outreach', 'Outreach'], meeting: ['meeting', 'Meeting'], task: ['task', 'Task'], board_task: ['task', 'Task'],
+	outreach: ['outreach', OUTREACH_LABEL], meeting: ['meeting', 'Meeting'], task: ['task', 'Task'], board_task: ['task', 'Task'],
 	team: ['other', 'Team'], person: ['other', 'People'], email: ['other', 'Email'], file: ['other', 'Files'],
 	form: ['other', 'Form'], site: ['other', 'Website'], settings: ['other', 'Account'], availability: ['other', 'Account'], connect: ['other', 'Account']
 };

@@ -4,7 +4,7 @@ import { canRunBusiness, isExec } from '../perm.ts';
 import { fillLive, hasLive } from '../site.ts';
 import { foldDaily } from '../tasks.ts';
 import type { Env, LibraryItem, MeetingRow, Member, Role, RosterMember, Subteam, TaskRow, Team, Viewer } from '../types.ts';
-import { DEFAULT_CLUB_NEEDS_DESCRIPTION, DEFAULT_CLUB_NEEDS_TITLE, defaultQuestions, MAJORS, type Answers, type BoardPerson, type ClubNeedsForm, type SurveyQuestion } from '../ui.ts';
+import { DEFAULT_CLUB_NEEDS_DESCRIPTION, DEFAULT_CLUB_NEEDS_TITLE, defaultQuestions, MAJORS, OUTREACH_LABEL, type Answers, type BoardPerson, type ClubNeedsForm, type SurveyQuestion } from '../ui.ts';
 import { all, BUSINESS_TEAM, first, groupStats, MEETING_SELECT, MEETING_VISIBLE, memberByEmail, nowIso, run, TASK_COUNT, TASK_ON_TEAM, TASK_SELECT, TASK_VISIBLE, visible as canSee } from './db.ts';
 import { activeDecisionsForTeam } from './decisions.ts';
 import { teamGithubItems } from './integrations.ts';
@@ -310,7 +310,7 @@ export async function loadTeamPage(env: Env, v: Viewer, url: URL, teamParam: str
 	const teamFolders = [...new Set([...rawTeamFolders.map((r) => r.name), ...teamFiles.map((f) => f.folder).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
 	const activeFolder = q('folder').trim();
 	return {
-		title: selected?.name ?? team.name, active: 'teams' as const, zone: env.TIMEZONE, today, root,
+		title: selected?.name ?? (tab === 'contacts' ? `${OUTREACH_LABEL} · ${team.name}` : team.name), active: 'teams' as const, zone: env.TIMEZONE, today, root,
 		back: selected ? `${root}/subteams/${selected.id}` : `${root}?tab=${tab}`, tab,
 		team: { id: team.id, name: team.name, kind: team.kind, archived: team.archived, discord_url: team.discord_url ?? '', github_url: team.github_url ?? '', cal_url: team.cal_url ?? '' },
 		about, members: editable || manager ? members : members.map((m) => ({ ...m, email: '' })),

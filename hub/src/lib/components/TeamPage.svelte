@@ -8,7 +8,7 @@
 	import type { Backlink } from '$lib/server/knowledge';
 	import type { TeamPageData, TeamTab } from '$lib/server/teams';
 	import type { Viewer } from '$lib/types';
-	import { collapseTasks, dueParts, netIds, surveyPath } from '$lib/ui';
+	import { collapseTasks, dueParts, netIds, OUTREACH_LABEL, surveyPath } from '$lib/ui';
 	import Backlinks from './Backlinks.svelte';
 	import BoardTaskForm from './BoardTaskForm.svelte';
 	import BoardTaskList from './BoardTaskList.svelte';
@@ -125,7 +125,7 @@
 		{ key: 'meetings', label: 'Meetings', count: data.upcoming.length || undefined },
 		{ key: 'files', label: 'Files', count: fileCount || undefined },
 		{ key: 'members', label: 'People', count: data.members.length || undefined },
-		...(data.contacts ? [{ key: 'contacts' as const, label: 'Outreach', count: data.contacts.total || undefined }] : []),
+		...(data.contacts ? [{ key: 'contacts' as const, label: OUTREACH_LABEL, count: data.contacts.total || undefined }] : []),
 		...(backlinks.length > 0 ? [{ key: 'mentions' as const, label: 'Mentions', count: backlinks.length }] : [])
 	]);
 
@@ -520,7 +520,7 @@
 
 <style>
 	.tp-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
-	.tp-tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 8px; text-decoration: none; color: var(--muted); font: 500 14px/1.2 var(--sans); }
+	.tp-tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 8px; text-decoration: none; color: var(--muted); font: 500 14px/1.2 var(--sans); white-space: nowrap; }
 	.tp-tab:hover, .tp-tab[aria-current='page'] { color: var(--fg); background: var(--surface-2); }
 	.tp-tab[aria-current='page'] { font-weight: 600; }
 	.tp-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }

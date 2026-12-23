@@ -143,6 +143,7 @@ export function personTitles(clubTitle?: string | null, roles: PersonTeamRole[] 
 	return out;
 }
 
+export const OUTREACH_LABEL = 'Outreach/Grants';
 export const OUTREACH_SCOPES = ['UW', 'External'] as const;
 export const OUTREACH_TYPES_BY_SCOPE: Record<'UW' | 'External', readonly string[]> = {
 	UW: ['Grant', 'Office / Dept', 'Club', 'Person'],
@@ -243,7 +244,7 @@ export const FLASH: Record<string, string> = {
 	assigned: 'Assigned. Everyone on it was emailed.', 'assigned-self': 'Assigned to you.',
 	'tasks-created': 'Tasks created. Each person got one email listing their new tasks.',
 	removed: 'Taken off the task. Their reminders have stopped.', attendance: 'Attendance saved.', deleted: 'Deleted.',
-	'contacts-updated': 'Selected contacts updated.', 'contacts-deleted': 'Selected contacts deleted.',
+	'contacts-updated': 'Selected entries updated.', 'contacts-deleted': 'Selected entries deleted.',
 	canceled: 'Canceled, and everyone on it was emailed.', imported: 'Roster updated.',
 	reminders: 'Reminder run finished. See the log below.', digest: 'Digest sent to execs.',
 	test: 'Test email sent. Check the log below.', invited: 'Sign-in invites sent. See the log below.',
@@ -266,7 +267,7 @@ export const ERRORS: Record<string, string> = {
 	'inbox-email-failed': 'The email didn’t send. It’s saved below with the reason; try again.',
 	reason: 'Add a reason for canceling. It goes in the email to everyone.', 'reason-change': 'Add a reason for the new date or time. It goes in the email to everyone.',
 	summary: 'Enter a summary contribution of 1 to 10000 characters.', duration: 'Enter a duration from 1 to 1440 whole minutes.',
-	missing: 'Fill in the required fields.', 'contacts-none': 'Select at least one contact first.', hours: 'Enter a number from 0 to 168.',
+	missing: 'Fill in the required fields.', 'contacts-none': 'Select at least one entry first.', hours: 'Enter a number from 0 to 168.',
 	stale: 'This item changed. Review the latest version and try again.', file: 'Choose a supported file up to 32 MiB.',
 	'library-file': 'Choose PDF, Word, PowerPoint, Excel, text, image or audio files, up to 32 MiB at a time.',
 	'file-space': 'The attachment storage limit has been reached.', link: 'Use valid HTTPS links.', 'library-link': 'Enter a valid HTTP or HTTPS link.',
