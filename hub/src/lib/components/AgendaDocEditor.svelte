@@ -538,7 +538,7 @@
 		});
 		editor = ed;
 
-		const updateSticky = () => (stickyTop = window.innerWidth <= 900 ? Math.round(document.querySelector<HTMLElement>('.sidebar')?.getBoundingClientRect().height ?? 0) : 0);
+		const updateSticky = () => (stickyTop = window.innerWidth <= 900 ? Math.round(document.querySelector<HTMLElement>('.mobile-topbar')?.getBoundingClientRect().height ?? 0) : 0);
 		const onResize = () => (updateSticky(), measureItemSlots());
 		const onDocClick = () => { if (openSlotKey) openSlotKey = null; };
 		updateSticky();
@@ -547,8 +547,8 @@
 		window.addEventListener('scroll', checkActiveSlotVisibility, { passive: true, capture: true });
 		window.addEventListener('click', onDocClick);
 		const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
-		const sidebar = document.querySelector<HTMLElement>('.sidebar');
-		if (sidebar) ro?.observe(sidebar);
+		const topbar = document.querySelector<HTMLElement>('.mobile-topbar');
+		if (topbar) ro?.observe(topbar);
 		ro?.observe(mountEl);
 		return () => {
 			window.removeEventListener('resize', onResize);

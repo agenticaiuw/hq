@@ -54,11 +54,14 @@
 	const onAllLeads = $derived(/^\/teams\/leads(?:\/|$)/.test(page.url.pathname));
 	const myTeamIds = $derived(new Set(data.myTeams.map((t) => t.id)));
 	const otherTeams = $derived(data.allTeams.filter((t) => !myTeamIds.has(t.id)));
-	const onOtherTeam = $derived(otherTeams.some((t) => t.id === activeTeamId));
 	const inMore = $derived(moreLinks.some((item) => active === item.key));
 	const unread = $derived((page.data.unread as number | undefined) ?? data.unread);
 
 	let cmdkOpen = $state(false);
+	let mobileNavOpen = $state(false);
+	let mobileMoreOpen = $state(false);
+	let mobileWhoOpen = $state(false);
+	let isMobile = $state(false);
 	let openMenu = $state<'none' | 'more' | 'who'>('none');
 	let moreBtn = $state<HTMLButtonElement | null>(null);
 	let whoBtn = $state<HTMLButtonElement | null>(null);
@@ -66,26 +69,67 @@
 	let popPos = $state({ top: 0, left: 0, maxHeight: 0 });
 	const activeBtn = () => (openMenu === 'more' ? moreBtn : openMenu === 'who' ? whoBtn : null);
 
+	function closeMobileNav() {
+		mobileNavOpen = false;
+		mobileWhoOpen = false;
+	}
+
 	function positionMenu() {
 		const btn = activeBtn();
 		if (!btn) return;
-		const r = btn.getBoundingClientRect(), mobile = window.innerWidth <= 900;
+		const r = btn.getBoundingClientRect();
 		const popW = popEl?.offsetWidth || 228, popH = popEl?.offsetHeight || 220;
 		const clampX = (x: number) => Math.max(12, Math.min(x, window.innerWidth - popW - 12));
 		popPos =
 			openMenu === 'more'
-				? mobile
-					? { top: r.bottom + 8, left: clampX(r.left), maxHeight: window.innerHeight - r.bottom - 20 }
-					: { top: Math.max(12, Math.min(r.top - 6, window.innerHeight - popH - 12)), left: Math.min(r.right + 10, window.innerWidth - popW - 12), maxHeight: window.innerHeight - 24 }
-				: mobile
-					? { top: Math.min(r.bottom + 8, window.innerHeight - popH - 12), left: clampX(r.right - popW), maxHeight: window.innerHeight - 24 }
-					: { top: Math.max(12, r.top - popH - 8), left: clampX(r.left), maxHeight: window.innerHeight - 24 };
+				? { top: Math.max(12, Math.min(r.top - 6, window.innerHeight - popH - 12)), left: Math.min(r.right + 10, window.innerWidth - popW - 12), maxHeight: window.innerHeight - 24 }
+				: { top: Math.max(12, r.top - popH - 8), left: clampX(r.left), maxHeight: window.innerHeight - 24 };
 	}
 
 	function toggleMenu(which: 'more' | 'who') {
+		if (isMobile) {
+			if (which === 'more') mobileMoreOpen = !mobileMoreOpen;
+			else mobileWhoOpen = !mobileWhoOpen;
+			return;
+		}
 		openMenu = openMenu === which ? 'none' : which;
 		if (openMenu !== 'none') (positionMenu(), requestAnimationFrame(positionMenu));
 	}
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		const mq = window.matchMedia('(max-width: 900px)');
+		const sync = () => {
+			isMobile = mq.matches;
+			if (!mq.matches) {
+				mobileNavOpen = false;
+				mobileWhoOpen = false;
+			} else {
+				openMenu = 'none';
+			}
+		};
+		sync();
+		mq.addEventListener('change', sync);
+		return () => mq.removeEventListener('change', sync);
+	});
+
+	$effect(() => {
+		if (!mobileNavOpen) return;
+		if (inMore) mobileMoreOpen = true;
+		const prev = document.documentElement.style.overflow;
+		document.documentElement.style.overflow = 'hidden';
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				closeMobileNav();
+			}
+		};
+		window.addEventListener('keydown', onKey);
+		return () => {
+			document.documentElement.style.overflow = prev;
+			window.removeEventListener('keydown', onKey);
+		};
+	});
 
 	$effect(() => {
 		if (openMenu === 'none') return;
@@ -112,6 +156,7 @@
 
 	afterNavigate(({ type }) => {
 		openMenu = 'none';
+		closeMobileNav();
 		const next = read(page.url);
 		if (type !== 'enter' || next.ok || next.err) setNotice(next);
 		if (next.ok || next.err) {
@@ -202,7 +247,7 @@
 {/snippet}
 
 {#snippet teamLink(t: SideTeam, extraClass = '')}
-	<a class={extraClass || undefined} href="/teams/{t.id}" aria-current={activeTeamId === t.id ? 'page' : undefined}>
+	<a class={extraClass || undefined} href="/teams/{t.id}" aria-current={activeTeamId === t.id ? 'page' : undefined} onclick={closeMobileNav}>
 		<span class="nav-team-dot" class:exec={t.kind === 'exec'} aria-hidden="true"></span>
 		<span class="nav-team-name">{t.name}</span>
 	</a>
@@ -217,10 +262,28 @@
 {/snippet}
 
 <div class="app">
-	<aside class="sidebar">
+	<header class="mobile-topbar">
+		<button type="button" class="mobile-menu-btn" aria-label={mobileNavOpen ? 'Close navigation' : 'Open navigation'} aria-expanded={mobileNavOpen} aria-controls="app-sidebar" onclick={() => (mobileNavOpen = !mobileNavOpen)}>
+			<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+				<rect x="3" y="4" width="18" height="16" rx="2.5" /><line x1="9" y1="4" x2="9" y2="20" />
+			</svg>
+		</button>
+		<a href="/" class="brand"><img src="/badge.svg" alt="" width="28" height="26" /><span class="brand-text">The <span class="brand-hub">Hub</span></span></a>
+		<button type="button" class="mobile-search-btn" onclick={() => (cmdkOpen = true)} aria-label="Search Hub or ask Badge">
+			<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+			<span>Search / Badge</span>
+		</button>
+	</header>
+	{#if mobileNavOpen}
+		<button type="button" class="sidebar-scrim" aria-label="Close navigation" onclick={(e) => { e.preventDefault(); e.stopPropagation(); closeMobileNav(); }}></button>
+	{/if}
+	<aside id="app-sidebar" class="sidebar" class:mobile-open={mobileNavOpen}>
 		<div class="brand-row">
-			<a href="/" class="brand"><img src="/badge.svg" alt="" width="30" height="28" /><span class="brand-text">The <span class="brand-hub">Hub</span></span></a>
-			<a href="https://agenticaiuw.com" class="site-back-btn" title="Back to agenticaiuw.com">Website ↗</a>
+			<a href="/" class="brand" onclick={closeMobileNav}><img src="/badge.svg" alt="" width="30" height="28" /><span class="brand-text">The <span class="brand-hub">Hub</span></span></a>
+			<div class="brand-row-actions">
+				<a href="https://agenticaiuw.com" class="site-back-btn" title="Back to agenticaiuw.com">Website ↗</a>
+				<button type="button" class="sidebar-close-btn" aria-label="Close navigation" onclick={closeMobileNav}>×</button>
+			</div>
 		</div>
 		<button type="button" class="sidebar-cmdk-btn" onclick={() => (cmdkOpen = true)} aria-label="Search Hub or ask Badge">
 			<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
@@ -229,20 +292,28 @@
 		</button>
 		<nav class="nav" aria-label="Main">
 			{#each links as [key, href, label]}
-				<a {href} aria-current={active === key || (key === 'handbook' && active === 'site') ? 'page' : undefined}>
+				<a {href} aria-current={active === key || (key === 'handbook' && active === 'site') ? 'page' : undefined} onclick={closeMobileNav}>
 					{@render navIcon(key)}<span>{label}</span>
 					{#if key === 'home' && data.openWork}<span class="nav-count" aria-label="{data.openWork} open tasks">{data.openWork}</span>{/if}
 					{#if key === 'inbox' && unread}<span class="nav-count" aria-label="{unread} open emails">{unread}</span>{/if}
 				</a>
 			{/each}
-			<button type="button" class="nav-more-btn" class:is-open={openMenu === 'more'} class:on-other-team={onOtherTeam} bind:this={moreBtn} aria-haspopup="menu" aria-expanded={openMenu === 'more'} aria-controls="nav-more-menu" aria-current={inMore ? 'page' : undefined} onclick={() => toggleMenu('more')}>
+			<button type="button" class="nav-more-btn" class:is-open={isMobile ? mobileMoreOpen : openMenu === 'more'} class:is-expanded={isMobile && mobileMoreOpen} bind:this={moreBtn} aria-haspopup={isMobile ? undefined : 'menu'} aria-expanded={isMobile ? mobileMoreOpen : openMenu === 'more'} aria-controls={isMobile ? 'nav-more-inline' : 'nav-more-menu'} aria-current={inMore ? 'page' : undefined} onclick={() => toggleMenu('more')}>
 				{@render navIcon('more')}<span>More</span>
 				<svg class="nav-more-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
 			</button>
+			{#if isMobile && mobileMoreOpen}
+				<div id="nav-more-inline" class="nav-more-inline">
+					{#each moreLinks as item (item.key)}
+						{#if item.divider}<div class="nav-more-sep" role="separator"></div>{/if}
+						<a href={item.href} aria-current={active === item.key ? 'page' : undefined} onclick={closeMobileNav}>{@render navIcon(item.key)}<span>{item.label}</span></a>
+					{/each}
+				</div>
+			{/if}
 			{#if data.myTeams.length || data.allLeads}
 				<div class="nav-section"><span class="nav-section-label">{data.myTeams.length + (data.allLeads ? 1 : 0) === 1 ? 'My team' : 'My teams'}</span></div>
 				{#each data.myTeams.filter((t) => t.kind === 'exec') as t (t.id)}{@render teamLink(t)}{/each}
-				{#if data.allLeads}<a href="/teams/leads" aria-current={onAllLeads ? 'page' : undefined}><span class="nav-team-dot" aria-hidden="true"></span><span class="nav-team-name">All Leads</span></a>{/if}
+				{#if data.allLeads}<a href="/teams/leads" aria-current={onAllLeads ? 'page' : undefined} onclick={closeMobileNav}><span class="nav-team-dot" aria-hidden="true"></span><span class="nav-team-name">All Leads</span></a>{/if}
 				{#each data.myTeams.filter((t) => t.kind !== 'exec') as t (t.id)}{@render teamLink(t)}{/each}
 			{/if}
 			{#if otherTeams.length}
@@ -251,7 +322,24 @@
 			{/if}
 		</nav>
 		<div class="who">
-			<button type="button" class="who-btn" class:is-open={openMenu === 'who'} bind:this={whoBtn} aria-haspopup="menu" aria-expanded={openMenu === 'who'} aria-controls="who-menu" title={viewer.name} onclick={() => toggleMenu('who')}>
+			{#if isMobile && mobileWhoOpen}
+				<div id="who-inline-menu" class="who-inline-menu" role="menu" aria-label="Account menu">
+					<a href="/people/{viewer.id}" role="menuitem" aria-current={page.url.pathname === `/people/${viewer.id}` ? 'page' : undefined} onclick={closeMobileNav}>
+						<svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5" /><path d="M5 19.5a7 7 0 0 1 14 0" /></svg>
+						<span class="nav-more-label">Profile</span>
+					</a>
+					<a href="/connect" role="menuitem" aria-current={active === 'connect' ? 'page' : undefined} onclick={closeMobileNav}>{@render navIcon('connect')}<span class="nav-more-label">MCP & CLI</span></a>
+					<a href="/settings" role="menuitem" aria-current={active === 'settings' ? 'page' : undefined} onclick={closeMobileNav}>{@render navIcon('settings')}<span class="nav-more-label">Settings</span></a>
+					<div class="nav-more-sep" role="separator"></div>
+					<form method="post" action="/logout" data-sveltekit-reload>
+						<button class="who-menu-btn who-signout" role="menuitem">
+							<svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" /></svg>
+							<span class="nav-more-label">Sign out</span>
+						</button>
+					</form>
+				</div>
+			{/if}
+			<button type="button" class="who-btn" class:is-open={isMobile ? mobileWhoOpen : openMenu === 'who'} bind:this={whoBtn} aria-haspopup="menu" aria-expanded={isMobile ? mobileWhoOpen : openMenu === 'who'} aria-controls={isMobile ? 'who-inline-menu' : 'who-menu'} title={viewer.name} onclick={() => toggleMenu('who')}>
 				<span class="avatar" aria-hidden="true">{initials(viewer.name)}</span>
 				<span class="who-text">{viewer.name}</span>
 				<svg class="who-dots" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75" /><circle cx="12" cy="12" r="1.75" /><circle cx="19" cy="12" r="1.75" /></svg>
@@ -265,15 +353,6 @@
 				{#if item.divider}<div class="nav-more-sep" role="separator"></div>{/if}
 				<a href={item.href} role="menuitem" aria-current={active === item.key ? 'page' : undefined} onclick={() => (openMenu = 'none')}>{@render navIcon(item.key)}<span class="nav-more-label">{item.label}</span></a>
 			{/each}
-			{#if otherTeams.length}
-				<div class="nav-more-teams">
-					<div class="nav-more-sep" role="separator"></div>
-					<div class="nav-section"><span class="nav-section-label">All teams</span></div>
-					{#each otherTeams as t (t.id)}
-						<a href="/teams/{t.id}" role="menuitem" aria-current={activeTeamId === t.id ? 'page' : undefined} onclick={() => (openMenu = 'none')}><span class="nav-team-dot" class:exec={t.kind === 'exec'} aria-hidden="true"></span><span class="nav-more-label">{t.name}</span></a>
-					{/each}
-				</div>
-			{/if}
 		</div>
 	{:else if openMenu === 'who'}
 		<div id="who-menu" class="nav-more-pop who-pop" role="menu" aria-label="Account menu" bind:this={popEl} style="top:{popPos.top}px;left:{popPos.left}px">
@@ -309,7 +388,23 @@
 </div>
 
 <style>
-	.sidebar-cmdk-btn { display: flex; align-items: center; gap: 8px; width: calc(100% - 20px); margin: 0 10px 10px; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 65%, var(--bg)); color: var(--muted); font: 500 0.84rem/1.2 var(--sans); cursor: pointer; transition: border-color 0.14s, color 0.14s, background-color 0.14s; }
+	.sidebar-cmdk-btn { flex: none; display: flex; align-items: center; gap: 8px; width: 100%; margin: 0; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 65%, var(--bg)); color: var(--muted); font: 500 0.84rem/1.2 var(--sans); cursor: pointer; transition: border-color 0.14s, color 0.14s, background-color 0.14s; }
 	.sidebar-cmdk-btn:hover { border-color: color-mix(in srgb, var(--blue, #60a5fa) 45%, var(--line)); color: var(--fg); background: var(--raised); }
 	.sidebar-cmdk-btn kbd { margin-left: auto; font: 600 0.7rem/1.1 var(--sans); padding: 2px 5px; border-radius: 5px; background: var(--surface); border: 1px solid var(--line); color: var(--muted); }
+	.brand-row-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+	.sidebar-close-btn { display: none; width: 30px; height: 30px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font-size: 20px; line-height: 1; cursor: pointer; align-items: center; justify-content: center; }
+	.sidebar-close-btn:hover { background: var(--surface-2); color: var(--fg); }
+	.nav-more-inline { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 4px 12px; margin-left: 12px; border-left: 1px solid var(--line); }
+	.nav-more-btn.is-expanded .nav-more-chevron { transform: rotate(90deg); opacity: 0.95; }
+	.who-inline-menu { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; padding: 6px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--surface); }
+	.who-inline-menu a, .who-inline-menu .who-menu-btn { width: 100%; border: 0; background: none; cursor: pointer; text-align: left; font: inherit; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 9px; color: var(--muted); text-decoration: none; transition: background-color 0.12s, color 0.12s; }
+	.who-inline-menu a:hover, .who-inline-menu .who-menu-btn:hover { color: var(--fg); background: var(--surface-2); }
+	.who-inline-menu a[aria-current='page'] { color: var(--fg); background: var(--surface-3); }
+	.who-inline-menu a[aria-current='page'] .nav-icon { color: var(--accent); opacity: 1; }
+	.who-inline-menu form { margin: 0; }
+	.who-inline-menu .who-signout:hover, .who-inline-menu .who-signout:hover .nav-more-label { color: var(--bad, #f87171); }
+	@media (max-width: 900px) {
+		.sidebar-cmdk-btn { display: none; }
+		.sidebar-close-btn { display: inline-flex; }
+	}
 </style>
