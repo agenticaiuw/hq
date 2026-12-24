@@ -1,4 +1,19 @@
-import { PDFDocument, PDFName, PDFString, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage, type RGB } from 'pdf-lib';
+import {
+	PDFDocument,
+	PDFHexString,
+	PDFName,
+	PDFString,
+	StandardFonts,
+	concatTransformationMatrix,
+	drawObject,
+	popGraphicsState,
+	pushGraphicsState,
+	rgb,
+	type PDFFont,
+	type PDFPage,
+	type PDFRef,
+	type RGB
+} from 'pdf-lib';
 import { formatDate, formatTimeRange, todayIn } from '../dates.ts';
 import { decodeHtmlEntities, htmlToMarkdown, isRichHtml, normalizeSafeUrl, parseDocTabs } from '../doc-html.ts';
 import { fillLive, type Live } from '../site.ts';
@@ -187,7 +202,12 @@ export function richHtmlToPdfMarkdown(
 	return decodeHtmlEntities(converted).replace(/\n{3,}/g, '\n\n').trim();
 }
 
+type EmbeddedImage = { ref: PDFRef; width: number; height: number };
+
 const MAX_EMBED_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_FALLBACK_PNG_PIXELS = 2_000_000;
+const MAX_STREAM_ALPHA_PNG_PIXELS = 16_000_000;
+const SLIDE_BG_RGB: readonly [number, number, number] = [18, 18, 20];
 
 function detectImageFormat(bytes: Uint8Array): 'png' | 'jpg' | null {
 	if (bytes.byteLength < 8) return null;
@@ -196,15 +216,337 @@ function detectImageFormat(bytes: Uint8Array): 'png' | 'jpg' | null {
 	return null;
 }
 
-async function embedR2Image(doc: PDFDocument, bucket: R2Bucket | undefined, key: string): Promise<PDFImage | null> {
+type ParsedPng = {
+	width: number;
+	height: number;
+	bitDepth: number;
+	colorType: number;
+	compression: number;
+	filter: number;
+	interlace: number;
+	idat: Uint8Array;
+	plte: Uint8Array | null;
+	hasTrns: boolean;
+};
+
+function parsePngChunks(bytes: Uint8Array): ParsedPng | null {
+	if (
+		bytes.byteLength < 33 ||
+		bytes[0] !== 0x89 ||
+		bytes[1] !== 0x50 ||
+		bytes[2] !== 0x4e ||
+		bytes[3] !== 0x47 ||
+		bytes[4] !== 0x0d ||
+		bytes[5] !== 0x0a ||
+		bytes[6] !== 0x1a ||
+		bytes[7] !== 0x0a
+	) {
+		return null;
+	}
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	let offset = 8;
+	let width = 0;
+	let height = 0;
+	let bitDepth = 0;
+	let colorType = -1;
+	let compression = -1;
+	let filter = -1;
+	let interlace = -1;
+	let plte: Uint8Array | null = null;
+	let hasTrns = false;
+	const idatChunks: Uint8Array[] = [];
+	let idatTotal = 0;
+
+	while (offset + 12 <= bytes.byteLength) {
+		const len = view.getUint32(offset);
+		if (offset + 12 + len > bytes.byteLength) break;
+		const t0 = bytes[offset + 4];
+		const t1 = bytes[offset + 5];
+		const t2 = bytes[offset + 6];
+		const t3 = bytes[offset + 7];
+		const dataStart = offset + 8;
+
+		if (t0 === 0x49 && t1 === 0x48 && t2 === 0x44 && t3 === 0x52 && len >= 13) {
+			// IHDR
+			width = view.getUint32(dataStart);
+			height = view.getUint32(dataStart + 4);
+			bitDepth = bytes[dataStart + 8];
+			colorType = bytes[dataStart + 9];
+			compression = bytes[dataStart + 10];
+			filter = bytes[dataStart + 11];
+			interlace = bytes[dataStart + 12];
+		} else if (t0 === 0x49 && t1 === 0x44 && t2 === 0x41 && t3 === 0x54) {
+			// IDAT
+			idatChunks.push(bytes.subarray(dataStart, dataStart + len));
+			idatTotal += len;
+		} else if (t0 === 0x50 && t1 === 0x4c && t2 === 0x54 && t3 === 0x45) {
+			// PLTE
+			plte = bytes.subarray(dataStart, dataStart + len);
+		} else if (t0 === 0x74 && t1 === 0x52 && t2 === 0x4e && t3 === 0x53) {
+			// tRNS
+			hasTrns = true;
+		} else if (t0 === 0x49 && t1 === 0x45 && t2 === 0x4e && t3 === 0x44) {
+			// IEND
+			break;
+		}
+		offset += 12 + len;
+	}
+
+	if (width <= 0 || height <= 0 || idatTotal <= 0) return null;
+	let idat: Uint8Array;
+	if (idatChunks.length === 1) {
+		idat = idatChunks[0];
+	} else {
+		idat = new Uint8Array(idatTotal);
+		let pos = 0;
+		for (const chunk of idatChunks) {
+			idat.set(chunk, pos);
+			pos += chunk.byteLength;
+		}
+	}
+
+	return { width, height, bitDepth, colorType, compression, filter, interlace, idat, plte, hasTrns };
+}
+
+function paethPredictor(a: number, b: number, c: number): number {
+	const p = a + b - c;
+	const pa = Math.abs(p - a);
+	const pb = Math.abs(p - b);
+	const pc = Math.abs(p - c);
+	return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+
+/**
+ * Stream-unfilter an 8-bit non-interlaced RGBA or Gray+Alpha PNG using native C++ zlib streams
+ * and flatten alpha onto SLIDE_BG_RGB, keeping peak Worker RAM to a few megabytes.
+ */
+async function embedAlphaPngStreaming(doc: PDFDocument, png: ParsedPng): Promise<EmbeddedImage | null> {
+	if (typeof DecompressionStream === 'undefined' || typeof CompressionStream === 'undefined') return null;
+	const isRgba = png.colorType === 6;
+	const bpp = isRgba ? 4 : 2;
+	const outBpp = isRgba ? 3 : 1;
+	const rowBytes = png.width * bpp;
+	const scanlineLen = rowBytes + 1;
+
+	const idatCopy = new Uint8Array(png.idat.byteLength);
+	idatCopy.set(png.idat);
+	const decompReader = new Blob([idatCopy]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+
+	const compressor = new CompressionStream('deflate');
+	const compWriter = compressor.writable.getWriter();
+	const compOutPromise = new Response(compressor.readable).arrayBuffer();
+
+	const prev = new Uint8Array(rowBytes);
+	const curr = new Uint8Array(rowBytes);
+	const pending = new Uint8Array(scanlineLen);
+	let pendingLen = 0;
+	let rowsProcessed = 0;
+
+	const BATCH_ROWS = 32;
+	const outRowBytes = png.width * outBpp;
+	let outBatch = new Uint8Array(outRowBytes * BATCH_ROWS);
+	let batchCount = 0;
+
+	const flushBatch = async () => {
+		if (batchCount === 0) return;
+		const slice = outBatch.slice(0, batchCount * outRowBytes);
+		batchCount = 0;
+		await compWriter.write(slice);
+	};
+
+	const processScanline = async (line: Uint8Array, start: number) => {
+		const ftype = line[start];
+		const srcOff = start + 1;
+		for (let x = 0; x < rowBytes; x++) {
+			const raw = line[srcOff + x];
+			const a = x >= bpp ? curr[x - bpp] : 0;
+			const b = prev[x];
+			const c = x >= bpp ? prev[x - bpp] : 0;
+			let val: number;
+			if (ftype === 0) val = raw;
+			else if (ftype === 1) val = (raw + a) & 0xff;
+			else if (ftype === 2) val = (raw + b) & 0xff;
+			else if (ftype === 3) val = (raw + ((a + b) >> 1)) & 0xff;
+			else val = (raw + paethPredictor(a, b, c)) & 0xff;
+			curr[x] = val;
+		}
+		prev.set(curr);
+
+		const dstBase = batchCount * outRowBytes;
+		if (isRgba) {
+			const [bgR, bgG, bgB] = SLIDE_BG_RGB;
+			for (let px = 0; px < png.width; px++) {
+				const si = px * 4;
+				const di = dstBase + px * 3;
+				const alpha = curr[si + 3];
+				if (alpha === 255) {
+					outBatch[di] = curr[si];
+					outBatch[di + 1] = curr[si + 1];
+					outBatch[di + 2] = curr[si + 2];
+				} else if (alpha === 0) {
+					outBatch[di] = bgR;
+					outBatch[di + 1] = bgG;
+					outBatch[di + 2] = bgB;
+				} else {
+					const inv = 255 - alpha;
+					outBatch[di] = ((curr[si] * alpha + bgR * inv + 127) / 255) | 0;
+					outBatch[di + 1] = ((curr[si + 1] * alpha + bgG * inv + 127) / 255) | 0;
+					outBatch[di + 2] = ((curr[si + 2] * alpha + bgB * inv + 127) / 255) | 0;
+				}
+			}
+		} else {
+			const bg = SLIDE_BG_RGB[0];
+			for (let px = 0; px < png.width; px++) {
+				const si = px * 2;
+				const alpha = curr[si + 1];
+				outBatch[dstBase + px] =
+					alpha === 255 ? curr[si] : alpha === 0 ? bg : ((curr[si] * alpha + bg * (255 - alpha) + 127) / 255) | 0;
+			}
+		}
+		batchCount++;
+		rowsProcessed++;
+		if (batchCount >= BATCH_ROWS) await flushBatch();
+	};
+
+	try {
+		while (rowsProcessed < png.height) {
+			const { value, done } = await decompReader.read();
+			if (done) break;
+			if (!value || value.byteLength === 0) continue;
+
+			let pos = 0;
+			while (pos < value.byteLength && rowsProcessed < png.height) {
+				if (pendingLen > 0) {
+					const need = scanlineLen - pendingLen;
+					const take = Math.min(need, value.byteLength - pos);
+					pending.set(value.subarray(pos, pos + take), pendingLen);
+					pendingLen += take;
+					pos += take;
+					if (pendingLen === scanlineLen) {
+						pendingLen = 0;
+						await processScanline(pending, 0);
+					}
+				} else if (value.byteLength - pos >= scanlineLen) {
+					await processScanline(value, pos);
+					pos += scanlineLen;
+				} else {
+					const rem = value.byteLength - pos;
+					pending.set(value.subarray(pos), 0);
+					pendingLen = rem;
+					pos = value.byteLength;
+				}
+			}
+		}
+		await flushBatch();
+		await compWriter.close();
+		void decompReader.cancel().catch(() => {});
+		if (rowsProcessed !== png.height) return null;
+
+		const compressed = new Uint8Array(await compOutPromise);
+		const xObject = doc.context.stream(compressed, {
+			Type: 'XObject',
+			Subtype: 'Image',
+			Width: png.width,
+			Height: png.height,
+			ColorSpace: isRgba ? 'DeviceRGB' : 'DeviceGray',
+			BitsPerComponent: 8,
+			Filter: 'FlateDecode'
+		});
+		const ref = doc.context.register(xObject);
+		return { ref, width: png.width, height: png.height };
+	} catch {
+		void decompReader.cancel().catch(() => {});
+		void compWriter.abort().catch(() => {});
+		return null;
+	}
+}
+
+/**
+ * Embed a PNG without pure-JS UPNG/pako pixel inflation on Workers:
+ * 1. Non-interlaced RGB / Grayscale / Indexed PNGs without tRNS are passed straight through
+ *    as a PDF /FlateDecode XObject with /Predictor 15 (zero decompression, ~0 ms CPU, ~0 extra RAM).
+ * 2. Non-interlaced 8-bit RGBA / Gray+Alpha PNGs use native Web zlib streams to strip alpha.
+ * 3. Small unusual PNGs (interlaced, tRNS, 16-bit alpha) fall back to pdf-lib's embedPng.
+ */
+async function embedPngFast(doc: PDFDocument, bytes: Uint8Array): Promise<EmbeddedImage | null> {
+	const png = parsePngChunks(bytes);
+	if (!png) return null;
+
+	const pixels = png.width * png.height;
+	if (png.compression === 0 && png.filter === 0 && png.interlace === 0 && !png.hasTrns) {
+		let colorSpace: PDFName | ReturnType<PDFDocument['context']['obj']> | null = null;
+		let colors = 0;
+		if (png.colorType === 2 && (png.bitDepth === 8 || png.bitDepth === 16)) {
+			colorSpace = PDFName.of('DeviceRGB');
+			colors = 3;
+		} else if (png.colorType === 0 && (png.bitDepth === 1 || png.bitDepth === 2 || png.bitDepth === 4 || png.bitDepth === 8 || png.bitDepth === 16)) {
+			colorSpace = PDFName.of('DeviceGray');
+			colors = 1;
+		} else if (
+			png.colorType === 3 &&
+			(png.bitDepth === 1 || png.bitDepth === 2 || png.bitDepth === 4 || png.bitDepth === 8) &&
+			png.plte &&
+			png.plte.byteLength >= 3 &&
+			png.plte.byteLength % 3 === 0
+		) {
+			let hex = '';
+			for (let i = 0; i < png.plte.byteLength; i++) {
+				hex += png.plte[i].toString(16).padStart(2, '0');
+			}
+			colorSpace = doc.context.obj([PDFName.of('Indexed'), PDFName.of('DeviceRGB'), png.plte.byteLength / 3 - 1, PDFHexString.of(hex)]);
+			colors = 1;
+		}
+
+		if (colorSpace) {
+			const xObject = doc.context.stream(png.idat, {
+				Type: 'XObject',
+				Subtype: 'Image',
+				Width: png.width,
+				Height: png.height,
+				ColorSpace: colorSpace,
+				BitsPerComponent: png.bitDepth,
+				Filter: 'FlateDecode',
+				DecodeParms: {
+					Predictor: 15,
+					Colors: colors,
+					BitsPerComponent: png.bitDepth,
+					Columns: png.width
+				}
+			});
+			const ref = doc.context.register(xObject);
+			return { ref, width: png.width, height: png.height };
+		}
+
+		if ((png.colorType === 6 || png.colorType === 4) && png.bitDepth === 8 && pixels <= MAX_STREAM_ALPHA_PNG_PIXELS) {
+			const streamed = await embedAlphaPngStreaming(doc, png);
+			if (streamed) return streamed;
+		}
+	}
+
+	if (pixels <= MAX_FALLBACK_PNG_PIXELS) {
+		const img = await doc.embedPng(bytes);
+		return { ref: img.ref, width: img.width, height: img.height };
+	}
+	return null;
+}
+
+function drawEmbeddedImage(page: PDFPage, img: EmbeddedImage, x: number, y: number, width: number, height: number) {
+	const xObjectKey = page.node.newXObject('Image', img.ref);
+	page.pushOperators(pushGraphicsState(), concatTransformationMatrix(width, 0, 0, height, x, y), drawObject(xObjectKey), popGraphicsState());
+}
+
+async function embedR2Image(doc: PDFDocument, bucket: R2Bucket | undefined, key: string): Promise<EmbeddedImage | null> {
 	if (!bucket || !key || /^https?:\/\//i.test(key)) return null;
 	try {
 		const obj = await bucket.get(key);
 		if (!obj || obj.size <= 0 || obj.size > MAX_EMBED_IMAGE_BYTES) return null;
 		const buf = new Uint8Array(await obj.arrayBuffer());
 		const fmt = detectImageFormat(buf);
-		if (fmt === 'png') return await doc.embedPng(buf);
-		if (fmt === 'jpg') return await doc.embedJpg(buf);
+		if (fmt === 'png') return await embedPngFast(doc, buf);
+		if (fmt === 'jpg') {
+			const img = await doc.embedJpg(buf);
+			return { ref: img.ref, width: img.width, height: img.height };
+		}
 		return null;
 	} catch {
 		return null;
@@ -980,13 +1322,12 @@ export async function slideDeckPdf(input: SlideDeckPdfInput): Promise<Uint8Array
 
 			const img = await embedR2Image(doc, input.files, slide.media_key);
 			if (img) {
-				const dims = img.scale(1);
-				const scale = Math.min(boxW / dims.width, boxH / dims.height);
-				const drawW = dims.width * scale;
-				const drawH = dims.height * scale;
+				const scale = Math.min(boxW / img.width, boxH / img.height);
+				const drawW = img.width * scale;
+				const drawH = img.height * scale;
 				const drawX = boxX + (boxW - drawW) / 2;
 				const drawY = boxY + (boxH - drawH) / 2;
-				page.drawImage(img, { x: drawX, y: drawY, width: drawW, height: drawH });
+				drawEmbeddedImage(page, img, drawX, drawY, drawW, drawH);
 			} else {
 				page.drawRectangle({ x: boxX, y: boxY, width: boxW, height: boxH, color: SLIDE_CARD, borderColor: SLIDE_BORDER, borderWidth: 1 });
 				const fallbackText = slide.media_key ? `Image asset (${slide.media_key.split('/').pop()}) — open in Hub to view` : 'Image slide — open in Hub to view';
@@ -1024,12 +1365,11 @@ export async function slideDeckPdf(input: SlideDeckPdfInput): Promise<Uint8Array
 
 			const poster = slide.poster_key ? await embedR2Image(doc, input.files, slide.poster_key) : null;
 			if (poster) {
-				const dims = poster.scale(1);
 				const maxH = cardH - 110;
-				const scale = Math.min((cardW - 40) / dims.width, maxH / dims.height);
-				const dw = dims.width * scale;
-				const dh = dims.height * scale;
-				page.drawImage(poster, { x: cardX + (cardW - dw) / 2, y: cardY + 92 + (maxH - dh) / 2, width: dw, height: dh });
+				const scale = Math.min((cardW - 40) / poster.width, maxH / poster.height);
+				const dw = poster.width * scale;
+				const dh = poster.height * scale;
+				drawEmbeddedImage(page, poster, cardX + (cardW - dw) / 2, cardY + 92 + (maxH - dh) / 2, dw, dh);
 			} else {
 				// Clean vector play icon centered in upper half
 				const cx = SLIDE_W / 2;

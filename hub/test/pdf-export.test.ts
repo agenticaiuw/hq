@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { deflateSync } from 'node:zlib';
 import { PDFDocument } from 'pdf-lib';
 import { handbookPagePdf, meetingAgendaPdf, richHtmlToPdfMarkdown, safePdfFilename, slideDeckPdf } from '../src/lib/server/pdf.ts';
 import type { DeckSlide } from '../src/lib/meet.ts';
@@ -244,4 +245,106 @@ test('slideDeckPdf handles an empty slide deck gracefully', async () => {
 	const bytes = await slideDeckPdf({ title: 'Empty Deck', slides: [] });
 	const parsed = await PDFDocument.load(bytes);
 	assert.equal(parsed.getPageCount(), 1);
+});
+
+function makeSyntheticPng(width: number, height: number, colorType: 2 | 6): Uint8Array {
+	const bpp = colorType === 6 ? 4 : 3;
+	const rowLen = 1 + width * bpp;
+	const raw = new Uint8Array(rowLen * height);
+	for (let y = 0; y < height; y++) {
+		const rowStart = y * rowLen;
+		raw[rowStart] = y % 2 === 0 ? 0 : 1; // mix None and Sub PNG filters
+		for (let x = 0; x < width; x++) {
+			const off = rowStart + 1 + x * bpp;
+			raw[off] = (x * 7) & 0xff;
+			raw[off + 1] = (y * 5) & 0xff;
+			raw[off + 2] = 180;
+			if (colorType === 6) raw[off + 3] = x % 2 === 0 ? 255 : 128;
+		}
+	}
+	const idat = deflateSync(raw);
+	const ihdr = Buffer.alloc(13);
+	ihdr.writeUInt32BE(width, 0);
+	ihdr.writeUInt32BE(height, 4);
+	ihdr[8] = 8; // bitDepth
+	ihdr[9] = colorType;
+	ihdr[10] = 0;
+	ihdr[11] = 0;
+	ihdr[12] = 0;
+
+	const chunk = (type: string, data: Uint8Array) => {
+		const out = Buffer.alloc(12 + data.byteLength);
+		out.writeUInt32BE(data.byteLength, 0);
+		out.write(type, 4, 4, 'ascii');
+		out.set(data, 8);
+		return out;
+	};
+	return Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		chunk('IHDR', ihdr),
+		chunk('IDAT', idat),
+		chunk('IEND', Buffer.alloc(0))
+	]);
+}
+
+test('slideDeckPdf embeds high-res RGB PNGs via zero-copy FlateDecode and RGBA PNGs via streaming flatten', async () => {
+	const bigRgb = makeSyntheticPng(2000, 1500, 2);
+	const rgba = makeSyntheticPng(64, 48, 6);
+	const slides: DeckSlide[] = [
+		{
+			id: 'big-rgb',
+			meeting_id: 122,
+			position: 0,
+			kind: 'image',
+			title: 'High-Res RGB Screenshot',
+			subtitle: '',
+			body_html: '',
+			source_url: '',
+			source_label: '',
+			media_key: 'meet-media/122/big-rgb.png',
+			media_type: 'image/png',
+			poster_key: '',
+			meta_json: '{}',
+			created_by: 1,
+			created_at: '',
+			updated_at: ''
+		},
+		{
+			id: 'alpha-rgba',
+			meeting_id: 122,
+			position: 1,
+			kind: 'image',
+			title: 'RGBA Transparent Screenshot',
+			subtitle: '',
+			body_html: '',
+			source_url: '',
+			source_label: '',
+			media_key: 'meet-media/122/alpha-rgba.png',
+			media_type: 'image/png',
+			poster_key: '',
+			meta_json: '{}',
+			created_by: 1,
+			created_at: '',
+			updated_at: ''
+		}
+	];
+
+	const start = performance.now();
+	const bytes = await slideDeckPdf({
+		title: 'Retina Deck',
+		slides,
+		files: fakeR2({
+			'meet-media/122/big-rgb.png': bigRgb,
+			'meet-media/122/alpha-rgba.png': rgba
+		})
+	});
+	const elapsedMs = performance.now() - start;
+
+	const parsed = await PDFDocument.load(bytes);
+	assert.equal(parsed.getPageCount(), 2);
+	const pdfText = Buffer.from(bytes).toString('latin1');
+	assert.ok(pdfText.includes('/Predictor 15'), 'expected zero-copy FlateDecode Predictor 15 for RGB PNG');
+	assert.ok(pdfText.includes('/Width 2000') && pdfText.includes('/Height 1500'), 'expected 2000x1500 RGB image XObject');
+	assert.ok(pdfText.includes('/Width 64') && pdfText.includes('/Height 48'), 'expected 64x48 flattened RGBA image XObject');
+	assert.ok(elapsedMs < 2000, `expected fast PNG embedding, took ${elapsedMs.toFixed(1)}ms`);
 });
