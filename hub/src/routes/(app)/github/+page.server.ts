@@ -19,13 +19,22 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 	const q = (url.searchParams.get('q') ?? '').trim();
 
 	const [files, commits, items, openFile, readme] = await Promise.all([
-		activeRepoBase && tab === 'code' ? listGithubFiles(env.DB, activeRepoBase.full_name, q || undefined, 400, exec) : Promise.resolve([]),
-		activeRepoBase && tab === 'commits' ? listGithubCommits(env.DB, { repo: activeRepoBase.full_name, limit: 40, includePrivate: exec }) : Promise.resolve([]),
-		tab === 'prs' ? listGithubItems(env.DB, { repo: activeRepoBase?.full_name, limit: 50, includePrivate: exec }) : Promise.resolve([]),
+		activeRepoBase && tab === 'code'
+			? listGithubFiles(env.DB, activeRepoBase.full_name, q || undefined, 2000, exec, false)
+			: Promise.resolve([]),
+		activeRepoBase && tab === 'commits'
+			? listGithubCommits(env.DB, { repo: activeRepoBase.full_name, limit: 50, includePrivate: exec })
+			: Promise.resolve([]),
+		tab === 'prs'
+			? listGithubItems(env.DB, { repo: activeRepoBase?.full_name, limit: 60, includePrivate: exec })
+			: Promise.resolve([]),
 		activeRepoBase && filePath ? readGithubFile(env, activeRepoBase.full_name, filePath, exec) : Promise.resolve(null),
 		activeRepoBase && tab === 'code' && !filePath ? readGithubReadme(env.DB, activeRepoBase.full_name) : Promise.resolve('')
 	]);
 	const activeRepo = activeRepoBase ? { ...activeRepoBase, readme } : null;
+
+	const syncState = (url.searchParams.get('sync') ?? '').trim();
+	const syncMsg = (url.searchParams.get('msg') ?? '').trim();
 
 	return {
 		title: 'GitHub',
@@ -40,6 +49,8 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 		commits,
 		items,
 		openFile,
+		syncState,
+		syncMsg,
 		status: {
 			summary: status.github_org_summary || status.github_summary || '',
 			syncedAt: status.github_org_synced_at || status.github_synced_at || ''
@@ -49,9 +60,38 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 };
 
 export const actions: Actions = {
-	sync: async ({ locals: { env, viewer: v } }) => {
-		if (!isExec(v)) redirect(303, '/github?error=forbidden');
-		const res = await syncGithubOrg(env, { force: true, maxFilesPerRun: 120 });
-		redirect(303, `/github?${res.ok ? 'ok=github-synced' : 'error=sync-failed'}`);
+	sync: async ({ request, locals: { env, viewer: v } }) => {
+		const fd = await request.formData().catch(() => new FormData());
+		const repo = String(fd.get('repo') ?? '').trim();
+		const tab = String(fd.get('tab') ?? '').trim();
+		const path = String(fd.get('path') ?? '').trim();
+
+		const params = new URLSearchParams();
+		if (repo) params.set('repo', repo);
+		if (tab === 'commits' || tab === 'prs' || tab === 'code') params.set('tab', tab);
+		if (path && tab === 'code') params.set('path', path);
+
+		if (!isExec(v)) {
+			params.set('sync', 'err');
+			params.set('msg', 'Only exec members can trigger an org sync.');
+			redirect(303, `/github?${params.toString()}`);
+		}
+
+		const res = await syncGithubOrg(env, {
+			force: true,
+			priorityRepo: repo || undefined,
+			maxFilesPerRun: 120
+		});
+		if (res.ok && res.errors.length === 0) {
+			params.set('sync', 'ok');
+			params.set('msg', `Synced ${res.repos} repos (${res.commits} recent commits, ${res.filesCached} new files cached).`);
+		} else if (res.ok) {
+			params.set('sync', 'warn');
+			params.set('msg', `Synced with notes: ${res.errors.slice(0, 2).join('; ')}`);
+		} else {
+			params.set('sync', 'err');
+			params.set('msg', res.errors[0] || 'GitHub sync failed.');
+		}
+		redirect(303, `/github?${params.toString()}`);
 	}
 };

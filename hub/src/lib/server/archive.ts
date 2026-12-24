@@ -3,9 +3,9 @@ import type { Env, Viewer } from '../types.ts';
 import { all, batchRun, first, nowIso, run } from './db.ts';
 import { ghFetch, githubMemberMap, isValidGithubRepo, loadIntegrationsConfig, loadIntegrationsStatus, normalizeGithubRow, patchIntegrationsStatus, resolveBadgerUrl, upsertGithubStmt } from './integrations.ts';
 
-const GITHUB_ORG_INTERVAL_MS = 15 * 60_000;
+const GITHUB_ORG_INTERVAL_MS = 4 * 60_000;
 const MAX_CODE_BYTES = 256_000;
-const TEXT_EXT_RE = /\.(ts|tsx|js|jsx|mjs|cjs|svelte|py|rs|go|md|txt|sql|json|toml|ya?ml|css|scss|html|sh|bash|zsh|swift|kt|java|c|cc|cpp|h|hpp|rb|php|env\.example|gitignore|dockerfile)$/i;
+const TEXT_EXT_RE = /\.(ts|tsx|js|jsx|mjs|cjs|svelte|py|rs|go|md|txt|sql|json|jsonc|toml|ya?ml|css|scss|html|sh|bash|zsh|swift|kt|java|c|cc|cpp|h|hpp|rb|php|svg|env\.example|gitignore|dockerfile)$/i;
 const SKIP_PATH_RE = /(^|\/)(node_modules|dist|build|\.svelte-kit|\.git|vendor|target|__pycache__|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|bun\.lockb|\.DS_Store)(\/|$)|\.min\.(js|css)$/i;
 const SPECIAL_TEXT_NAMES = new Set(['readme', 'license', 'makefile', 'dockerfile', 'procfile', 'agents.md', 'specs.md']);
 
@@ -60,6 +60,7 @@ export type GithubRepoRow = {
 	synced_at: string;
 	file_count?: number;
 	commit_count?: number;
+	item_count?: number;
 };
 
 export type GithubCommitRow = {
@@ -324,7 +325,7 @@ type RawTreeEntry = { path?: string; type?: string; sha?: string; size?: number 
 
 export async function syncGithubOrg(
 	env: Env,
-	opts: { force?: boolean; org?: string; repoFilter?: string; maxFilesPerRun?: number } = {}
+	opts: { force?: boolean; org?: string; repoFilter?: string; priorityRepo?: string; maxFilesPerRun?: number } = {}
 ): Promise<{ ok: boolean; org: string; repos: number; commits: number; filesIndexed: number; filesCached: number; errors: string[]; skipped?: boolean }> {
 	const [cfg, status] = await Promise.all([loadIntegrationsConfig(env.DB), loadIntegrationsStatus(env.DB)]);
 	const org = (opts.org || cfg.github_org || 'agenticaiuw').trim();
@@ -355,6 +356,26 @@ export async function syncGithubOrg(
 	const existingRepos = new Map(
 		(await all<{ full_name: string; head_sha: string; pushed_at: string }>(env.DB, 'SELECT full_name, head_sha, pushed_at FROM github_repos').catch(() => [])).map((r) => [r.full_name.toLowerCase(), r])
 	);
+	const uncachedByRepo = new Map<string, number>();
+	const uncachedRows = await all<{ repo: string; path: string; size: number }>(
+		env.DB,
+		"SELECT repo, path, size FROM github_files WHERE r2_key = ''"
+	).catch(() => []);
+	for (const row of uncachedRows) {
+		if (isMirrorableTextFile(row.path, row.size)) {
+			const k = row.repo.toLowerCase();
+			uncachedByRepo.set(k, (uncachedByRepo.get(k) ?? 0) + 1);
+		}
+	}
+
+	if (opts.priorityRepo) {
+		const target = opts.priorityRepo.trim().toLowerCase();
+		rawRepos.sort((a, b) => {
+			const am = (a.full_name ?? '').toLowerCase() === target ? 0 : 1;
+			const bm = (b.full_name ?? '').toLowerCase() === target ? 0 : 1;
+			return am - bm;
+		});
+	}
 
 	let commitsTotal = 0;
 	let filesIndexed = 0;
@@ -368,7 +389,8 @@ export async function syncGithubOrg(
 		const prevRepo = existingRepos.get(fullName.toLowerCase());
 		const prevSha = prevRepo?.head_sha ?? '';
 		const pushedAt = String(r.pushed_at ?? '');
-		if (!opts.force && prevRepo && prevSha && pushedAt && prevRepo.pushed_at === pushedAt) continue;
+		const hasUncachedText = (uncachedByRepo.get(fullName.toLowerCase()) ?? 0) > 0;
+		if (!opts.force && prevRepo && prevSha && pushedAt && prevRepo.pushed_at === pushedAt && !hasUncachedText) continue;
 
 		// 1. Fetch recent commits
 		let headSha = prevSha;
@@ -456,13 +478,13 @@ export async function syncGithubOrg(
 		}
 
 		// 4. Sync recursive git file tree & cache text source files in R2 (only changed SHAs, in parallel chunks!)
-		const existingFiles = await all<{ path: string; sha: string; r2_key: string; snippet: string }>(
+		const existingFiles = await all<{ path: string; sha: string; size: number; r2_key: string; snippet: string }>(
 			env.DB,
-			'SELECT path, sha, r2_key, snippet FROM github_files WHERE repo = ?',
+			'SELECT path, sha, size, r2_key, snippet FROM github_files WHERE repo = ?',
 			fullName
 		).catch(() => []);
 		const existingFileMap = new Map(existingFiles.map((f) => [f.path, f]));
-		const needsTree = prevSha !== headSha || existingFiles.length === 0 || existingFiles.some((f) => !f.r2_key && isMirrorableTextFile(f.path, 1));
+		const needsTree = prevSha !== headSha || existingFiles.length === 0 || existingFiles.some((f) => !f.r2_key && isMirrorableTextFile(f.path, f.size));
 		if (!needsTree) continue;
 
 		const treeRes = await ghFetch(`https://api.github.com/repos/${fullName}/git/trees/${encodeURIComponent(branch)}?recursive=1`, token).catch(() => null);
@@ -527,9 +549,14 @@ export async function syncGithubOrg(
 		await batchRun(env.DB, fileStmts);
 	}
 
-	const repoTotal = (await first<{ n: number }>(env.DB, 'SELECT COUNT(*) AS n FROM github_repos').catch(() => null))?.n ?? rawRepos.length;
-	const fileTotal = (await first<{ n: number }>(env.DB, 'SELECT COUNT(*) AS n FROM github_files').catch(() => null))?.n ?? filesIndexed;
-	const summary = `${repoTotal} repos · ${fileTotal} files mirrored (${commitsTotal} commits checked)`;
+	const totals = await first<{ repos: number; files: number; commits: number }>(
+		env.DB,
+		'SELECT (SELECT COUNT(*) FROM github_repos) AS repos, (SELECT COUNT(*) FROM github_files) AS files, (SELECT COUNT(*) FROM github_commits) AS commits'
+	).catch(() => null);
+	const repoTotal = totals?.repos ?? rawRepos.length;
+	const fileTotal = totals?.files ?? filesIndexed;
+	const commitTotal = totals?.commits ?? commitsTotal;
+	const summary = `${repoTotal} repos, ${fileTotal} files mirrored, ${commitTotal} commits`;
 	await patchIntegrationsStatus(env.DB, { github_org_synced_at: syncedAt, github_org_summary: summary });
 	return { ok: errors.length === 0 || rawRepos.length > 0, org, repos: rawRepos.length, commits: commitsTotal, filesIndexed, filesCached, errors };
 }
@@ -542,15 +569,28 @@ export function listGithubRepos(db: D1Database, opts: { includePrivate?: boolean
 	const cols = opts.includeReadme === false
 		? `r.full_name, r.name, r.description, r.default_branch, r.language, r.html_url, r.private, r.archived, r.stargazers_count, r.open_issues_count, r.head_sha, '' AS readme, r.pushed_at, r.synced_at`
 		: 'r.*';
+	const where = opts.includePrivate === false ? 'WHERE r.private = 0' : '';
 	return all<GithubRepoRow>(
 		db,
 		`SELECT ${cols},
 		   (SELECT COUNT(*) FROM github_files f WHERE f.repo = r.full_name) AS file_count,
-		   (SELECT COUNT(*) FROM github_commits c WHERE c.repo = r.full_name) AS commit_count
+		   (SELECT COUNT(*) FROM github_commits c WHERE c.repo = r.full_name) AS commit_count,
+		   (SELECT COUNT(*) FROM github_items i WHERE i.repo = r.full_name) AS item_count
 		 FROM github_repos r
-		 ${opts.includePrivate === false ? 'WHERE r.private = 0' : ''}
+		 ${where}
 		 ORDER BY r.archived ASC, r.pushed_at DESC, r.name COLLATE NOCASE`
-	).catch(() => []);
+	).catch(() =>
+		all<GithubRepoRow>(
+			db,
+			`SELECT ${cols},
+			   (SELECT COUNT(*) FROM github_files f WHERE f.repo = r.full_name) AS file_count,
+			   (SELECT COUNT(*) FROM github_commits c WHERE c.repo = r.full_name) AS commit_count,
+			   0 AS item_count
+			 FROM github_repos r
+			 ${where}
+			 ORDER BY r.archived ASC, r.pushed_at DESC, r.name COLLATE NOCASE`
+		).catch(() => [])
+	);
 }
 
 export const readGithubReadme = (db: D1Database, repo: string) =>
@@ -572,7 +612,14 @@ export function listGithubCommits(db: D1Database, opts: { repo?: string; memberI
 	).catch(() => []);
 }
 
-export function listGithubFiles(db: D1Database, repo: string, q?: string, limit = 500, includePrivate = true): Promise<GithubFileRow[]> {
+export function listGithubFiles(
+	db: D1Database,
+	repo: string,
+	q?: string,
+	limit = 500,
+	includePrivate = true,
+	includeSnippet = true
+): Promise<GithubFileRow[]> {
 	const clauses = ['f.repo = ? COLLATE NOCASE'];
 	const params: (string | number)[] = [repo];
 	if (!includePrivate) clauses.push('COALESCE(r.private, 0) = 0');
@@ -581,15 +628,16 @@ export function listGithubFiles(db: D1Database, repo: string, q?: string, limit 
 		clauses.push('(lower(f.path) LIKE ? OR lower(f.snippet) LIKE ?)');
 		params.push(like, like);
 	}
+	const cols = includeSnippet ? 'f.*' : "f.repo, f.path, f.sha, f.size, f.r2_key, '' AS snippet, f.synced_at";
 	return all<GithubFileRow>(
 		db,
-		`SELECT f.* FROM github_files f LEFT JOIN github_repos r ON r.full_name = f.repo WHERE ${clauses.join(' AND ')} ORDER BY f.path COLLATE NOCASE LIMIT ?`,
+		`SELECT ${cols} FROM github_files f LEFT JOIN github_repos r ON r.full_name = f.repo WHERE ${clauses.join(' AND ')} ORDER BY f.path COLLATE NOCASE LIMIT ?`,
 		...params,
-		Math.max(1, Math.min(1000, limit))
+		Math.max(1, Math.min(2500, limit))
 	).catch(() => []);
 }
 
-export async function readGithubFile(env: Env, repo: string, path: string, includePrivate = true): Promise<{ file: GithubFileRow; content: string; truncated?: boolean } | null> {
+export async function readGithubFile(env: Env, repo: string, path: string, includePrivate = true): Promise<{ file: GithubFileRow; content: string; truncated?: boolean; binary?: boolean } | null> {
 	const row = await first<GithubFileRow & { is_private?: number }>(
 		env.DB,
 		`SELECT f.*, COALESCE(r.private, 0) AS is_private FROM github_files f LEFT JOIN github_repos r ON r.full_name = f.repo WHERE f.repo = ? COLLATE NOCASE AND f.path = ?`,
@@ -621,5 +669,6 @@ export async function readGithubFile(env: Env, repo: string, path: string, inclu
 			return { file: row, content: text };
 		}
 	}
+	if (!row.snippet) return { file: row, content: '', binary: !isMirrorableTextFile(row.path, Math.min(row.size || 1, MAX_CODE_BYTES)) };
 	return { file: row, content: row.snippet, truncated: true };
 }
