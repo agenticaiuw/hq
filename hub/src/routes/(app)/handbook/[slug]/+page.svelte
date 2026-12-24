@@ -218,6 +218,7 @@
 		{#if editing}
 			<a class="btn ghost" href={currentTabs.length > 1 ? `${here}?tab=${encodeURIComponent(currentTab.id)}` : here} onclick={confirmDiscard}>Done</a>
 		{:else}
+			{#if !isSlides && !data.old}<a class="btn ghost" href="{here}/document.pdf?download=1" download data-sveltekit-reload>Export PDF</a>{/if}
 			{#if data.team && !data.old}<a class="btn" href="/teams/{data.team.id}/document.md" download data-sveltekit-reload>Download .md</a>{/if}
 			{#if canEditSettings}<a class="btn ghost" href="{here}?layout">Settings</a>{/if}
 			{#if canEdit && !hasBlocks && !isSlides}<a class="btn primary" href="{here}?edit{currentTabs.length > 1 ? `&tab=${encodeURIComponent(currentTab.id)}` : ''}">Edit</a>{/if}
@@ -282,7 +283,7 @@
 		{/if}
 	</div>
 {:else if isSlides}
-	<SlideDeckStage slug={p.slug} title={p.title} initialSlides={data.slides} canEdit={canEdit} />
+	<SlideDeckStage slug={p.slug} title={p.title} initialSlides={data.slides} canEdit={canEdit} pdfUrl="{here}/slides.pdf?download=1" />
 {:else if editingText}
 	<div class="doc-shell" class:has-rail={showTabRail}>
 		{#if showTabRail}{@render tabRail(true)}{/if}

@@ -36,7 +36,7 @@
 	const openTaskCount = $derived(data.tasks.filter((t) => t.status !== 'done').length + data.legacy.filter((t) => t.status === 'open').length);
 	const teamDocs = $derived(data.teamDocs ?? []);
 	const fileCount = $derived(data.teamFiles.length + data.library.length + teamDocs.length);
-	const canCreateDoc = $derived(!selected && !team.archived && (data.canCreate || data.manager || data.onTeam));
+	const canCreateDoc = $derived(!team.archived && (data.canCreate || data.manager || data.onTeam));
 
 	const IMAGE_RE = /^image\/(jpeg|png|gif|webp|avif)$/i;
 	let selectedFolder = $state(''), creatingFolder = $state(false), newFolderName = $state('');
@@ -167,8 +167,8 @@
 {#if data.canCreate}
 	<dialog id="new-team-task" class="members-dialog" aria-labelledby="new-team-task-title" use:backdropClose>
 		<div class="members-dialog-content stack">
-			<header><h2 id="new-team-task-title">New team task</h2><form method="dialog"><button class="btn small">Close</button></form></header>
-			<BoardTaskForm action="{data.root}/board" due={data.due} members={data.manager ? data.members : undefined} returnToBoard returnPath={selected ? data.back : `${data.root}?tab=tasks`} subteams={data.manager ? data.subteams.filter((s) => !s.archived) : undefined} assignedPeople={data.assignedPeople} assignedSubteams={data.assignedSubteams} />
+			<header><h2 id="new-team-task-title">{team.id ? 'New team task' : 'New All Leads task'}</h2><form method="dialog"><button class="btn small">Close</button></form></header>
+			<BoardTaskForm action="{data.root}/board" due={data.due} members={data.manager ? data.members : undefined} returnToBoard returnPath={selected ? data.back : `${data.root}?tab=tasks`} subteams={data.manager ? data.subteams.filter((s) => !s.archived) : undefined} assignedPeople={data.assignedPeople} assignedSubteams={data.assignedSubteams} allowUnassigned={team.id > 0} blankHint={team.id ? 'Leave blank for a general team task.' : 'Leave blank to assign to yourself.'} />
 		</div>
 	</dialog>
 {/if}

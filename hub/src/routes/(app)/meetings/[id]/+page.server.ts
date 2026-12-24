@@ -19,7 +19,7 @@ import { rebuildWebsiteQuietly } from '$lib/server/website';
 import type { AttendanceStatus, Env, Member, TaskRow, Viewer } from '$lib/types';
 import type { Actions, PageServerLoad } from './$types';
 
-const VIEWS = ['meeting', 'attendance', 'library'] as const;
+const VIEWS = ['meeting', 'slides', 'attendance', 'library'] as const;
 type MeetingView = (typeof VIEWS)[number];
 type PastSeriesMeeting = { id: number; title: string; date: string; agenda: string; notes: string; summary?: string };
 
@@ -86,7 +86,7 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer:
 		others: m.all_leads ? [] : roster(people.filter((p) => !roster_.some((r) => r.id === p.id))),
 		toRemind: toRemind.length, reminded: m.reminded_day_for === remindKeyNow || m.reminded_soon_for === remindKeyNow,
 		remindAhead, content, pastSeries, kbPages, callPeers: callPresence.peers, liveState: { ...liveState, decisionsById },
-		ratifiedDecisions, decisionTeams, slidesCount: slides.length, recordings,
+		ratifiedDecisions, decisionTeams, slides, slidesCount: slides.length, canManageSlides: canManageLive, canAddSlides: true, recordings,
 		attendance: {
 			history: attendance.history.map(({ id, title, date }) => ({ id, title, date })),
 			rows: attendance.rows, expected: attendance.expected, kind: m.kind,

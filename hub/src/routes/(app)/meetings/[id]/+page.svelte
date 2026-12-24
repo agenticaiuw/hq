@@ -11,7 +11,8 @@
 	import Markdown from '$lib/components/Markdown.svelte';
 	import MeetingAgenda from '$lib/components/MeetingAgenda.svelte';
 	import MeetingFiles from '$lib/components/MeetingFiles.svelte';
-	import { formatBytes, formatDuration, type CallPeerSummary } from '$lib/meet';
+	import SlideDeckStage from '$lib/components/slides/SlideDeckStage.svelte';
+	import { formatBytes, formatDuration, meetMediaUrl, type CallPeerSummary } from '$lib/meet';
 	import MemberSelect from '$lib/components/MemberSelect.svelte';
 	import TaskList from '$lib/components/TaskList.svelte';
 	import WhenInput from '$lib/components/WhenInput.svelte';
@@ -35,11 +36,13 @@
 
 	const TABS = [
 		['meeting', 'meeting-tab', 'meeting-main-panel', 'Meeting'],
+		['slides', 'slides-tab', 'meeting-slides-panel', 'Slides'],
 		['attendance', 'attendance-tab', 'meeting-attendance-panel', 'Attendance'],
 		['library', 'library-tab', 'meeting-library-panel', 'Files']
 	] as const;
 	type View = (typeof TABS)[number][0];
 	let view = $derived<View>(data.selectedView);
+	let liveSlidesCount = $state(0);
 	let presenting = $state(false), presentSize = $state(1.3), agendaRef = $state<MeetingAgenda | null>(null);
 	let agendaMode = $state<'before' | 'during'>('before'), saveStatus = $state<'idle' | 'saving' | 'saved' | 'error'>('idle'), savedAt = $state('');
 	let callCount = $state(0), copiedMeet = $state(false);
@@ -61,6 +64,7 @@
 			summaryText = initialSummary;
 			summaryOpen = !!initialSummary.trim();
 			summaryStatus = 'idle';
+			liveSlidesCount = data.slides?.length ?? data.slidesCount ?? 0;
 		}
 		const peers = data.callPeers ?? [];
 		callCount = peers.length;
@@ -145,7 +149,9 @@
 	<!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role -->
 	<nav class="mt-tabs {extraClass}" role="tablist" aria-label="Meeting views" bind:this={tabList}>
 		{#each TABS as [val, tabId, panel, label], i}
-			<a id={tabId} role="tab" aria-controls={panel} aria-selected={view === val} tabindex={view === val ? 0 : -1} href={val === 'meeting' ? `/meetings/${m.id}` : `/meetings/${m.id}?view=${val}`} onclick={(e) => select(val, e)} onkeydown={(e) => key(e, i)}>{label}</a>
+			<a id={tabId} role="tab" aria-controls={panel} aria-selected={view === val} tabindex={view === val ? 0 : -1} href={val === 'meeting' ? `/meetings/${m.id}` : `/meetings/${m.id}?view=${val}`} onclick={(e) => select(val, e)} onkeydown={(e) => key(e, i)}>
+				{label}{#if val === 'slides' && liveSlidesCount > 0} <span class="tab-count">{liveSlidesCount}</span>{/if}
+			</a>
 		{/each}
 	</nav>
 {/snippet}
@@ -222,6 +228,7 @@
 						<button type="button" class:on={agendaMode === 'before'} aria-pressed={agendaMode === 'before'} onclick={() => (agendaMode = 'before')}>Agenda</button>
 						<button type="button" class:on={agendaMode === 'during'} class:notes={agendaMode === 'during'} aria-pressed={agendaMode === 'during'} onclick={() => (agendaMode = 'during')}>Notes</button>
 					</div>
+					<a class="btn small ghost" href="/meetings/{m.id}/agenda.pdf?download=1" download data-sveltekit-reload>Export PDF</a>
 					<button type="button" class="btn small ghost" onclick={() => agendaRef?.startPresent()}>Present</button>
 				</div>
 			{/if}
@@ -312,6 +319,23 @@
 					</section>
 				{/if}
 			{/if}
+		</div>
+
+		<div id="meeting-slides-panel" class="meeting-tab-panel" role="tabpanel" aria-labelledby="slides-tab" hidden={view !== 'slides'}>
+			{#key m.id}
+				<SlideDeckStage
+					deckKey="meeting:{m.id}"
+					title={m.title}
+					initialSlides={data.slides ?? []}
+					canManage={data.canManageSlides}
+					canAdd={data.canAddSlides}
+					slidesApiUrl="/meet/{m.id}/slides"
+					mediaApiUrl="/meet/{m.id}/media"
+					resolveMediaUrl={(key) => meetMediaUrl(m.id, key)}
+					pdfUrl="/meetings/{m.id}/slides.pdf?download=1"
+					onSlidesChanged={(next) => (liveSlidesCount = next.length)}
+				/>
+			{/key}
 		</div>
 
 		<div id="meeting-attendance-panel" class="meeting-tab-panel" role="tabpanel" aria-labelledby="attendance-tab" hidden={view !== 'attendance'}>
@@ -408,7 +432,8 @@
 	.present-tabs { display: inline-flex; gap: 4px; }
 	.mt-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding-bottom: 10px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
 	.mt-tabs { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-	.mt-tabs a { display: inline-flex; align-items: center; padding: 6px 12px; border-radius: 8px; text-decoration: none; color: var(--muted); font: 500 14px/1.2 var(--sans); }
+	.mt-tabs a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 8px; text-decoration: none; color: var(--muted); font: 500 14px/1.2 var(--sans); }
+	.mt-tabs .tab-count { font-size: 11.5px; color: var(--muted); background: var(--surface-3); padding: 1px 6px; border-radius: 999px; font-weight: 600; }
 	.mt-tabs a:hover, .mt-tabs a[aria-selected='true'] { color: var(--fg); background: var(--surface-2); }
 	.mt-tabs a[aria-selected='true'] { font-weight: 600; }
 	.mt-bar-tools { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }

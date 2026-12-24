@@ -15,7 +15,9 @@
 		assignedSubteams,
 		task = undefined,
 		returnToBoard = false,
-		returnPath = undefined
+		returnPath = undefined,
+		allowUnassigned = true,
+		blankHint = 'Leave blank for a general team task.'
 	}: {
 		action: string;
 		due: string;
@@ -26,6 +28,8 @@
 		task?: BoardTask;
 		returnToBoard?: boolean;
 		returnPath?: string;
+		allowUnassigned?: boolean;
+		blankHint?: string;
 	} = $props();
 
 	const netId = $derived(netIds(members ?? []));
@@ -112,8 +116,8 @@
 				</div>
 			</fieldset>
 		{/if}
-		<p class="hint">Leave blank for a general team task.</p>
-	{:else if !task}
+		<p class="hint">{blankHint}</p>
+	{:else if !task && allowUnassigned}
 		<label class="check">
 			<input type="checkbox" name="unassigned" value="1" />
 			Leave unassigned (general team task)

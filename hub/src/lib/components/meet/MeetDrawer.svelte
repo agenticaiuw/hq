@@ -253,14 +253,22 @@ import {
 			{tab === 'agenda' ? 'Agenda' : tab === 'votes' ? 'Votes & Q&A' : tab === 'slides' ? 'Slides' : tab === 'people' ? `People (${peers.length + 1})` : tab === 'chat' ? 'Chat' : 'Recordings'}
 		</h2>
 		<div class="drawer-head-actions">
-			{#if tab === 'agenda' && canManage}
-				<button type="button" class="drawer-mini-btn" onclick={() => (agendaEditing = !agendaEditing)}>{agendaEditing ? 'Preview' : 'Edit'}</button>
+			{#if tab === 'agenda'}
+				<a class="drawer-mini-btn" href="/meet/{meetingId}/agenda.pdf{qStr ? `${qStr}&download=1` : '?download=1'}" download data-sveltekit-reload>PDF</a>
+				{#if canManage}
+					<button type="button" class="drawer-mini-btn" onclick={() => (agendaEditing = !agendaEditing)}>{agendaEditing ? 'Preview' : 'Edit'}</button>
+				{/if}
 			{/if}
 			{#if tab === 'votes' && canManage}
 				<button type="button" class="drawer-mini-btn" onclick={() => (pollComposing = !pollComposing)}>{pollComposing ? 'Cancel' : '+ New'}</button>
 			{/if}
-			{#if tab === 'slides' && (canManage || canAddSlides)}
-				<button type="button" class="drawer-mini-btn" onclick={() => (adding = !adding)}>{adding ? 'Cancel' : '+ Add'}</button>
+			{#if tab === 'slides'}
+				{#if slides.length > 0}
+					<a class="drawer-mini-btn" href="/meet/{meetingId}/slides.pdf{qStr ? `${qStr}&download=1` : '?download=1'}" download data-sveltekit-reload>PDF</a>
+				{/if}
+				{#if canManage || canAddSlides}
+					<button type="button" class="drawer-mini-btn" onclick={() => (adding = !adding)}>{adding ? 'Cancel' : '+ Add'}</button>
+				{/if}
 			{/if}
 			<button type="button" class="drawer-close" aria-label="Close panel" onclick={onClose}>×</button>
 		</div>

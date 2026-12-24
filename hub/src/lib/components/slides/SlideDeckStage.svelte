@@ -4,27 +4,50 @@
 	import SlideView from './SlideView.svelte';
 
 	let {
-		slug,
+		slug = '',
+		deckKey = '',
 		title,
 		initialSlides = [],
-		canEdit = false
+		canEdit = false,
+		canManage = undefined,
+		canAdd = undefined,
+		slidesApiUrl = '',
+		mediaApiUrl = '',
+		resolveMediaUrl = undefined,
+		pdfUrl = '',
+		onSlidesChanged = undefined
 	}: {
-		slug: string;
+		slug?: string;
+		deckKey?: string;
 		title: string;
 		initialSlides: DeckSlide[];
-		canEdit: boolean;
+		canEdit?: boolean;
+		canManage?: boolean;
+		canAdd?: boolean;
+		slidesApiUrl?: string;
+		mediaApiUrl?: string;
+		resolveMediaUrl?: (key: string) => string;
+		pdfUrl?: string;
+		onSlidesChanged?: (next: DeckSlide[]) => void;
 	} = $props();
 
 	let slides = $state<DeckSlide[]>([]);
 	let currentIndex = $state(0);
 	let presenting = $state(false);
 	let adding = $state(false);
-	let deckSlug = $state('');
+	let hydratedKey = $state('');
 	let panelRef = $state<SlideDeckPanel | null>(null);
 
+	const effectiveKey = $derived(deckKey || (slug ? `page:${slug}` : title));
+	const effectiveCanManage = $derived(canManage ?? canEdit);
+	const effectiveCanAdd = $derived(canAdd ?? effectiveCanManage);
+	const effectiveSlidesApiUrl = $derived(slidesApiUrl || `/handbook/${encodeURIComponent(slug)}/slides`);
+	const effectiveMediaApiUrl = $derived(mediaApiUrl || `/handbook/${encodeURIComponent(slug)}/media`);
+	const effectiveResolveMedia = $derived(resolveMediaUrl ?? ((key: string) => pageMediaUrl(slug, key)));
+
 	$effect(() => {
-		if (slug !== deckSlug) {
-			deckSlug = slug;
+		if (effectiveKey !== hydratedKey) {
+			hydratedKey = effectiveKey;
 			slides = initialSlides;
 			currentIndex = 0;
 			presenting = false;
@@ -34,12 +57,15 @@
 
 	const safeIndex = $derived(slides.length ? Math.max(0, Math.min(currentIndex, slides.length - 1)) : 0);
 	const currentSlide = $derived(slides[safeIndex] ?? null);
-	const slidesApiUrl = $derived(`/handbook/${encodeURIComponent(slug)}/slides`);
-	const mediaApiUrl = $derived(`/handbook/${encodeURIComponent(slug)}/media`);
 
 	function go(delta: number) {
 		if (!slides.length) return;
 		currentIndex = Math.max(0, Math.min(slides.length - 1, safeIndex + delta));
+	}
+
+	function handleSlidesChanged(next: DeckSlide[]) {
+		slides = next;
+		onSlidesChanged?.(next);
 	}
 
 	function onKey(e: KeyboardEvent) {
@@ -70,14 +96,14 @@
 			{#if currentSlide}
 				<SlideView
 					slide={currentSlide}
-					resolveMediaUrl={(key) => pageMediaUrl(slug, key)}
+					resolveMediaUrl={effectiveResolveMedia}
 					isPresenter={true}
 					followSync={false}
 				/>
 			{:else}
 				<div class="deck-empty-stage">
 					<p>No slides in this deck yet.</p>
-					{#if canEdit}
+					{#if effectiveCanAdd}
 						<button type="button" class="btn primary small" onclick={() => panelRef?.openNew('title')}>Add first slide</button>
 					{/if}
 				</div>
@@ -91,6 +117,9 @@
 				<button type="button" class="btn small" disabled={safeIndex >= slides.length - 1} onclick={() => go(1)} aria-label="Next slide">Next →</button>
 			</div>
 			<div class="deck-right-controls">
+				{#if slides.length > 0 && pdfUrl && !presenting}
+					<a class="btn small ghost" href={pdfUrl} download data-sveltekit-reload>Export PDF</a>
+				{/if}
 				{#if slides.length > 0}
 					<button type="button" class="btn small" class:primary={!presenting} onclick={() => (presenting = !presenting)}>
 						{presenting ? 'Exit present' : 'Present'}
@@ -104,7 +133,7 @@
 		<aside class="card deck-rail" aria-label="Slides">
 			<header class="deck-rail-head">
 				<h2 class="section-title" style="margin:0;">Slides <span class="count">{slides.length}</span></h2>
-				{#if canEdit && !adding}
+				{#if effectiveCanAdd && !adding}
 					<button type="button" class="btn small" onclick={() => panelRef?.openNew('title')}>+ Slide</button>
 				{/if}
 			</header>
@@ -112,13 +141,13 @@
 				bind:this={panelRef}
 				{slides}
 				currentIndex={safeIndex}
-				canManage={canEdit}
-				canAdd={canEdit}
-				{slidesApiUrl}
-				{mediaApiUrl}
+				canManage={effectiveCanManage}
+				canAdd={effectiveCanAdd}
+				slidesApiUrl={effectiveSlidesApiUrl}
+				mediaApiUrl={effectiveMediaApiUrl}
 				bind:adding
 				onSelect={(idx) => (currentIndex = idx)}
-				onSlidesChanged={(next) => (slides = next)}
+				onSlidesChanged={handleSlidesChanged}
 			/>
 		</aside>
 	{/if}

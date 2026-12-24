@@ -24,10 +24,20 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 	const hasLib = ['library_type', 'library_person', 'library_creator', 'library_meeting', 'library_group'].some((k) => q(k));
 	const tab: TeamTab = LEADS_TABS.includes(reqTab) ? reqTab : hasLib ? 'files' : 'docs';
 
-	const [upcoming, recent, everyDay, rawRoster, page, decisions, library, backlinks, kbConfig] = await Promise.all([
+	const [upcoming, recent, everyDay, rawRoster, page, decisions, library, teamDocs, backlinks, kbConfig] = await Promise.all([
 		all<MeetingRow>(db, `${MEETING_SELECT} WHERE m.all_leads = 1 AND ${notOver('m', '?1', '?2')} ORDER BY m.date, m.time LIMIT 10`, today, nowTime),
 		all<MeetingRow>(db, `${MEETING_SELECT} WHERE m.all_leads = 1 AND NOT ${notOver('m', '?1', '?2')} ORDER BY m.date DESC, m.time DESC LIMIT 5`, today, nowTime),
-		all<TaskRow>(db, `${TASK_SELECT} WHERE t.meeting_id IN (SELECT id FROM meetings WHERE all_leads = 1) AND (t.status = 'open' OR t.completed_at >= ?1) ORDER BY t.due_date, t.id LIMIT 300`, addDays(today, -30)),
+		all<TaskRow>(
+			db,
+			`${TASK_SELECT} WHERE (t.all_leads = 1 OR t.meeting_id IN (SELECT id FROM meetings WHERE all_leads = 1)) AND (t.status = 'open' OR t.completed_at >= ?1) ORDER BY t.due_date, t.id LIMIT 300`,
+			addDays(today, -30)
+		).catch(() =>
+			all<TaskRow>(
+				db,
+				`${TASK_SELECT} WHERE t.meeting_id IN (SELECT id FROM meetings WHERE all_leads = 1) AND (t.status = 'open' OR t.completed_at >= ?1) ORDER BY t.due_date, t.id LIMIT 300`,
+				addDays(today, -30)
+			)
+		),
 		allLeadsRoster(db),
 		pageBySlug(db, ALL_LEADS_SLUG),
 		listVisibleDecisions(db, v, { status: 'active', scope: 'all_leads', limit: 25 }),
@@ -36,6 +46,17 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 			`SELECT f.id, m.id AS meeting_id, m.title AS meeting_title, m.created_by AS creator_id, creator.name AS creator_name, f.author_id, author.name AS author_name, COALESCE(f.display_name, f.name) AS name, f.name AS original_name, NULL AS url FROM meeting_attachments f JOIN meetings m ON m.id = f.meeting_id LEFT JOIN members creator ON creator.id = m.created_by LEFT JOIN members author ON author.id = f.author_id WHERE f.removed = 0 AND m.all_leads = 1
 			 UNION ALL SELECT l.id, m.id, m.title, m.created_by, creator.name, l.author_id, author.name, l.name, l.name, l.url FROM meeting_library_links l JOIN meetings m ON m.id = l.meeting_id LEFT JOIN members creator ON creator.id = m.created_by LEFT JOIN members author ON author.id = l.author_id WHERE l.removed = 0 AND m.all_leads = 1
 			 ORDER BY 3 COLLATE NOCASE, 8 COLLATE NOCASE`
+		).catch(() => []),
+		all<{ id: number; slug: string; title: string; audience: 'members' | 'execs'; doc_kind: 'doc' | 'slides'; created_at: string; slide_count: number; edited_at: string | null }>(
+			db,
+			`SELECT p.id, p.slug, p.title, p.audience, p.doc_kind, p.created_at,
+			        (SELECT count(*) FROM meeting_slides WHERE kb_page_id = p.id) AS slide_count,
+			        (SELECT max(edited_at) FROM kb_versions WHERE page_id = p.id) AS edited_at
+			 FROM kb_pages p
+			 WHERE p.removed_at = '' AND lower(p.area) = 'all leads' AND p.slug != ?1 AND (p.audience = 'members' OR ?2)
+			 ORDER BY p.doc_kind = 'slides' DESC, p.sort, p.title COLLATE NOCASE`,
+			ALL_LEADS_SLUG,
+			isExec(v) ? 1 : 0
 		).catch(() => []),
 		backlinksFor(db, v, ALL_LEADS_PATH),
 		loadKbConfig(db).catch(() => null)
@@ -68,8 +89,8 @@ export const load: PageServerLoad = async ({ url, locals: { env, viewer: v } }) 
 				}
 			: null,
 		members, availablePeople: [], canAddMember: false, subteams: [], selected: null, selectedIds: [], subRoster: [],
-		editable: false, manager: isExec(v), canCreate: false, canUploadFile: false, onTeam: true,
-		tasks: [], legacy, groups, teamFiles: [], teamFolders: [], activeFolder: '', library, teamDocs: [], kbAreas: kbConfig?.sectionOrder ?? ['Project & teams'],
+		editable: false, manager: isExec(v), canCreate: true, canUploadFile: false, onTeam: true,
+		tasks: [], legacy, groups, teamFiles: [], teamFolders: [], activeFolder: '', library, teamDocs, kbAreas: kbConfig?.sectionOrder ?? ['Project & teams'],
 		libraryFilters: { type: q('library_type'), person: q('library_person'), creator: q('library_creator'), meeting: q('library_meeting'), group: q('library_group') },
 		upcoming, recent, decisions, githubItems: [], contacts: null, clubNeedsSurvey: null, signups: [], resources: [],
 		due: addDays(today, 7), assignedPeople: new Set(), assignedSubteams: new Set()
