@@ -348,3 +348,23 @@ test('slideDeckPdf embeds high-res RGB PNGs via zero-copy FlateDecode and RGBA P
 	assert.ok(pdfText.includes('/Width 64') && pdfText.includes('/Height 48'), 'expected 64x48 flattened RGBA image XObject');
 	assert.ok(elapsedMs < 2000, `expected fast PNG embedding, took ${elapsedMs.toFixed(1)}ms`);
 });
+
+test('richHtmlToPdfMarkdown preserves sequential numbering for nested sub-bullets and explicit <ol start>', () => {
+	const html =
+		'<p>Discussion Points</p>' +
+		'<ol>' +
+		'<li><p><strong>OpenAI Skydive</strong></p><ul><li><p>Read <a href="https://openai.com/index/meet-skydive/">Meet Skydive</a></p></li><li><p>Security trade-offs</p></li></ul></li>' +
+		'<li><p><strong>METR Report</strong></p><ul><li><p>Agent ensembles &amp; RIDs</p></li></ul></li>' +
+		'</ol>' +
+		'<p>Continued later:</p>' +
+		'<ol start="5"><li><p><strong>OpenAI EIM-1</strong></p></li></ol>';
+
+	const md = richHtmlToPdfMarkdown(html);
+	assert.match(md, /1\. \*\*OpenAI Skydive\*\*/);
+	assert.match(md, /  - Read \[Meet Skydive\]\(https:\/\/openai\.com\/index\/meet-skydive\/\)/);
+	assert.match(md, /  - Security trade-offs/);
+	assert.match(md, /2\. \*\*METR Report\*\*/);
+	assert.match(md, /  - Agent ensembles & RIDs/);
+	assert.match(md, /5\. \*\*OpenAI EIM-1\*\*/);
+	assert.doesNotMatch(md, /^3\./m);
+});

@@ -131,6 +131,133 @@ function inlineRuns(md: string): Run[] {
 	return runs.filter((r) => r.text.length > 0);
 }
 
+function convertHtmlListsToMarkdown(html: string): string {
+	const tagRe = /<(\/?)(ol|ul|li)\b([^>]*)>/gi;
+	const tokens: { index: number; end: number; close: boolean; tag: 'ol' | 'ul' | 'li'; attrs: string }[] = [];
+	for (let m; (m = tagRe.exec(html)); ) {
+		tokens.push({
+			index: m.index,
+			end: m.index + m[0].length,
+			close: m[1] === '/',
+			tag: m[2].toLowerCase() as 'ol' | 'ul' | 'li',
+			attrs: m[3] ?? ''
+		});
+	}
+	if (!tokens.length) return htmlToMarkdown(html);
+
+	// Count direct <li> children of a list starting at token index `startIdx`.
+	const directLiCount = (startIdx: number): number => {
+		let listDepth = 0, count = 0;
+		for (let j = startIdx + 1; j < tokens.length; j++) {
+			const tk = tokens[j];
+			if (tk.tag === 'ol' || tk.tag === 'ul') {
+				if (!tk.close) listDepth++;
+				else if (listDepth === 0) break;
+				else listDepth--;
+			} else if (tk.tag === 'li' && !tk.close && listDepth === 0) {
+				count++;
+			}
+		}
+		return count;
+	};
+
+	const inlineListItem = (frag: string) =>
+		htmlToMarkdown(frag)
+			.replace(/^[-*]\s+/gm, '')
+			.replace(/\n+/g, ' ')
+			.trim();
+
+	type ListFrame = { kind: 'ol' | 'ul' | 'taskList'; nextNum: number };
+	const listStack: ListFrame[] = [];
+	let topOlCounter = 0;
+	let out = '';
+	let cursor = 0;
+	let activeLiBuf: string | null = null;
+	let activeLiPrefix = '';
+	let activeLiEmitted = false;
+
+	const flushLiText = () => {
+		if (activeLiBuf === null) return;
+		const text = inlineListItem(activeLiBuf);
+		activeLiBuf = '';
+		if (text) {
+			out += `${activeLiEmitted ? '\n' : ''}${activeLiPrefix}${text}\n`;
+			activeLiEmitted = true;
+		}
+	};
+
+	for (let i = 0; i < tokens.length; i++) {
+		const tk = tokens[i];
+		const chunk = html.slice(cursor, tk.index);
+		cursor = tk.end;
+
+		if (listStack.length === 0) {
+			const mdChunk = htmlToMarkdown(chunk);
+			if (mdChunk) out += `${out && !out.endsWith('\n\n') ? '\n\n' : ''}${mdChunk}\n\n`;
+		} else if (activeLiBuf !== null) {
+			activeLiBuf += chunk;
+		}
+
+		if (tk.tag === 'ol' || tk.tag === 'ul') {
+			if (!tk.close) {
+				if (listStack.length > 0) flushLiText();
+				else out += '\n\n';
+
+				if (tk.tag === 'ol') {
+					const sm = /\bstart\s*=\s*["']?(\d+)/i.exec(tk.attrs);
+					const explicitStart = sm ? parseInt(sm[1], 10) : NaN;
+					const itemCount = directLiCount(i);
+					let startNum = 1;
+					if (Number.isInteger(explicitStart) && explicitStart >= 1) {
+						startNum = explicitStart;
+					} else if (listStack.length === 0 && itemCount === 1 && topOlCounter > 0) {
+						// Legacy TipTap split: single-item <ol> following a previous top-level <ol>
+						startNum = topOlCounter + 1;
+					}
+					listStack.push({ kind: 'ol', nextNum: startNum });
+				} else {
+					const isTask = /data-type\s*=\s*["']?taskList/i.test(tk.attrs);
+					listStack.push({ kind: isTask ? 'taskList' : 'ul', nextNum: 1 });
+				}
+			} else if (listStack.length > 0) {
+				flushLiText();
+				activeLiBuf = null;
+				listStack.pop();
+				if (listStack.length === 0) out += '\n\n';
+			}
+		} else if (tk.tag === 'li') {
+			if (!tk.close) {
+				flushLiText();
+				const frame = listStack.at(-1);
+				const depth = Math.max(0, listStack.length - 1);
+				const pad = '  '.repeat(depth);
+				if (frame?.kind === 'ol') {
+					const num = frame.nextNum++;
+					if (listStack.length === 1) topOlCounter = num;
+					activeLiPrefix = `${pad}${num}. `;
+				} else if (frame?.kind === 'taskList' || /data-type\s*=\s*["']?taskItem/i.test(tk.attrs)) {
+					const checked = /data-checked\s*=\s*["']?true/i.test(tk.attrs);
+					activeLiPrefix = `${pad}- [${checked ? 'x' : ' '}] `;
+				} else {
+					activeLiPrefix = `${pad}- `;
+				}
+				activeLiBuf = '';
+				activeLiEmitted = false;
+			} else {
+				flushLiText();
+				activeLiBuf = null;
+				activeLiEmitted = false;
+			}
+		}
+	}
+
+	if (cursor < html.length) {
+		const mdTail = htmlToMarkdown(html.slice(cursor));
+		if (mdTail) out += `${out && !out.endsWith('\n\n') ? '\n\n' : ''}${mdTail}`;
+	}
+	return out;
+}
+
 /** Convert rich HTML (TipTap / article HTML) to structured Markdown, preserving ordered lists and Hub embedded blocks. */
 export function richHtmlToPdfMarkdown(
 	src: string,
@@ -181,24 +308,8 @@ export function richHtmlToPdfMarkdown(
 		return txt ? `**${txt}**` : '';
 	});
 
-	// Preserve ordered list numbering — even when TipTap splits <ol> blocks around nested/interleaved <ul> blocks.
-	let topOlCounter = 0;
-	html = html.replace(/<ol\b[^>]*>([\s\S]*?)<\/ol>/gi, (_, inner: string) => {
-		const items = [...inner.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)];
-		if (!items.length) return '';
-		// If a single-item <ol> follows a previous single-item <ol> (TipTap's common pattern with bullets in between), continue numbering.
-		const startNum = items.length === 1 && topOlCounter > 0 ? topOlCounter + 1 : 1;
-		const rendered = items.map((m, idx) => {
-			const num = startNum + idx;
-			topOlCounter = num;
-			const md = htmlToMarkdown(m[1]).replace(/\n+/g, ' ').trim();
-			return `${num}. ${md}`;
-		});
-		return `\n\n${rendered.join('\n')}\n\n`;
-	});
-
-	// Convert remaining HTML via shared htmlToMarkdown.
-	const converted = htmlToMarkdown(html);
+	// Preserve ordered/unordered list hierarchy and numbering across nested lists, <ol start="N">, and legacy TipTap splits.
+	const converted = convertHtmlListsToMarkdown(html);
 	return decodeHtmlEntities(converted).replace(/\n{3,}/g, '\n\n').trim();
 }
 

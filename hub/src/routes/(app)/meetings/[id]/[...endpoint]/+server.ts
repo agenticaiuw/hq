@@ -204,6 +204,15 @@ export const POST: RequestHandler = async ({ params, request, locals: { env, vie
 				db.prepare('UPDATE meeting_agenda SET removed = 1 WHERE meeting_id = ? AND removed = 0').bind(m.id),
 				...(form.unified_notes === '1' ? [db.prepare("UPDATE meetings SET notes = '' WHERE id = ?").bind(m.id)] : [])
 			]);
+			if (env.MEETING_ROOMS) {
+				await env.MEETING_ROOMS.get(env.MEETING_ROOMS.idFromName(`meeting-${m.id}`))
+					.fetch(`https://meeting-room/meeting-${m.id}/live-state`, {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ agenda: cleanHtml })
+					})
+					.catch(() => {});
+			}
 			return wantsJson ? json({ ok: true, agenda: cleanHtml }) : redirect(303, `${path}?ok=saved#agenda`);
 		}
 		const [checklist, decisions] = await Promise.all([

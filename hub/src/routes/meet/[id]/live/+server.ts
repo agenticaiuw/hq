@@ -34,7 +34,7 @@ export const GET: RequestHandler = async ({ params, url, locals: { env, viewer }
 	const access = await loadMeetAccess(env, viewer ?? null, params.id, url.searchParams.get('k'));
 	if (!access) error(404, 'Not found');
 	const room = await readRoomLive(env, access.meeting.id);
-	return json({ agenda: room.agenda ?? access.meeting.agenda ?? '', polls: room.polls }, noStore);
+	return json({ agenda: access.meeting.agenda || room.agenda || '', polls: room.polls }, noStore);
 };
 
 export const POST: RequestHandler = async ({ params, request, url, locals: { env, viewer } }) => {

@@ -23,7 +23,7 @@ export function renderMarkdown(src: string, options?: { checklistBullets?: boole
 	let list: 'ul' | 'ol' | null = null, para: string[] = [];
 	const flush = () => { if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; };
 	const closeList = () => { if (list) out.push(`</${list}>`); list = null; };
-	const openList = (k: 'ul' | 'ol') => { flush(); if (list !== k) { closeList(); out.push(`<${k}>`); list = k; } };
+	const openList = (k: 'ul' | 'ol', start = 1) => { flush(); if (list !== k) { closeList(); out.push(k === 'ol' && start > 1 ? `<ol start="${start}">` : `<${k}>`); list = k; } };
 	const lines = esc(src).split(/\r?\n/);
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i].trimEnd();
@@ -36,12 +36,20 @@ export function renderMarkdown(src: string, options?: { checklistBullets?: boole
 			openList('ul');
 			const done = m[1].toLowerCase() === 'x';
 			out.push(check ? `<li class="check agenda-check${done ? ' done' : ''}"><label class="agenda-check-row"><input type="checkbox" class="agenda-check-box" data-line-index="${i}"${done ? ' checked' : ''} /><span class="agenda-check-text">${inline(m[2])}</span></label></li>` : `<li class="check${done ? ' done' : ''}"><span aria-hidden="true">${done ? '☑' : '☐'}</span> ${inline(m[2])}</li>`);
-		} else if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) {
-			openList('ul');
-			out.push(check ? `<li class="check agenda-check"><label class="agenda-check-row"><input type="checkbox" class="agenda-check-box" data-line-index="${i}" /><span class="agenda-check-text">${inline(m[1])}</span></label></li>` : `<li>${inline(m[1])}</li>`);
-		} else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) { openList('ol'); out.push(`<li>${inline(m[1])}</li>`); }
-		else if (/^ {2,}/.test(line) && out.length && /(<\/span><\/label><\/li>|<\/li>|<\/p>)$/.test(out.at(-1)!)) {
-			out[out.length - 1] = out.at(-1)!.replace(/(<\/span><\/label><\/li>|<\/li>|<\/p>)$/, `<br>${inline(line.replace(/^ {2}/, ''))}$1`);
+		} else if ((m = line.match(/^( *)[-*•]\s+(.*)$/))) {
+			if (m[1].length >= 2 && list && out.at(-1)?.endsWith('</li>')) {
+				const li = `<li>${inline(m[2])}</li>`;
+				out[out.length - 1] = out.at(-1)!.endsWith('</ul></li>') ? out.at(-1)!.replace(/<\/ul><\/li>$/, `${li}</ul></li>`) : out.at(-1)!.replace(/<\/li>$/, `<ul>${li}</ul></li>`);
+			} else {
+				openList('ul');
+				out.push(check ? `<li class="check agenda-check"><label class="agenda-check-row"><input type="checkbox" class="agenda-check-box" data-line-index="${i}" /><span class="agenda-check-text">${inline(m[2])}</span></label></li>` : `<li>${inline(m[2])}</li>`);
+			}
+		} else if ((m = line.match(/^\s*(\d+)[.)]\s+(.*)$/))) {
+			const start = Math.max(1, parseInt(m[1], 10) || 1);
+			openList('ol', start);
+			out.push(`<li>${inline(m[2])}</li>`);
+		} else if (/^ {2,}/.test(line) && out.length && /(<\/span><\/label><\/li>|<\/li><\/ul><\/li>|<\/li>|<\/p>)$/.test(out.at(-1)!)) {
+			out[out.length - 1] = out.at(-1)!.replace(/(<\/span><\/label><\/li>|<\/li><\/ul><\/li>|<\/li>|<\/p>)$/, `<br>${inline(line.replace(/^ {2}/, ''))}$1`);
 		} else { closeList(); para.push(line); }
 	}
 	flush(); closeList();
@@ -266,6 +274,9 @@ export function sanitizeDocHtml(html: string): string {
 				if (!src) return '';
 				const alt = decodeBasicEntities(rawAttrs.get('alt') ?? '').trim();
 				attrs.push(`src="${esc(src)}"`, ...(alt ? [`alt="${esc(alt)}"`] : []), 'loading="lazy"');
+			} else if (tag === 'ol') {
+				const start = parseInt((rawAttrs.get('start') ?? '').trim(), 10);
+				if (Number.isInteger(start) && start > 1 && start <= 10_000) attrs.push(`start="${start}"`);
 			} else if (tag === 'ul' && rawAttrs.get('data-type') === 'taskList') {
 				attrs.push('data-type="taskList"');
 			} else if (tag === 'li' && rawAttrs.get('data-type') === 'taskItem') {
@@ -288,7 +299,14 @@ export function markdownToEditorHtml(src: string): string {
 	let listKind: 'taskList' | 'ul' | 'ol' | null = null, inQuote = false;
 	const closeQuote = () => { if (inQuote) { out.push('</blockquote>'); inQuote = false; } };
 	const closeList = () => { if (listKind) { out.push(listKind === 'ol' ? '</ol>' : '</ul>'); listKind = null; } };
-	const openList = (k: 'taskList' | 'ul' | 'ol') => { closeQuote(); if (listKind !== k) { closeList(); out.push(k === 'taskList' ? '<ul data-type="taskList">' : `<${k}>`); listKind = k; } };
+	const openList = (k: 'taskList' | 'ul' | 'ol', start = 1) => {
+		closeQuote();
+		if (listKind !== k) {
+			closeList();
+			out.push(k === 'taskList' ? '<ul data-type="taskList">' : k === 'ol' && start > 1 ? `<ol start="${start}">` : `<${k}>`);
+			listKind = k;
+		}
+	};
 	for (const raw of src.replace(/\r\n?/g, '\n').split('\n')) {
 		const line = raw.trimEnd();
 		let m: RegExpMatchArray | null;
@@ -298,13 +316,16 @@ export function markdownToEditorHtml(src: string): string {
 		else if ((m = line.match(/^\s*>\s?(.*)$/))) { closeList(); if (!inQuote) { out.push('<blockquote>'); inQuote = true; } out.push(`<p>${renderInline(m[1])}</p>`); }
 		else if ((m = line.match(/^\s*[-*•]\s+\[( |x|X)\]\s*(.*)$/))) { openList('taskList'); out.push(`<li data-type="taskItem" data-checked="${m[1].toLowerCase() === 'x' ? 'true' : 'false'}"><p>${renderInline(m[2])}</p></li>`); }
 		else if ((m = line.match(/^( *)[-*•]\s+(.*)$/))) {
-			if (m[1].length >= 2 && listKind === 'taskList' && out.at(-1)?.endsWith('</li>')) {
+			if (m[1].length >= 2 && listKind !== null && out.at(-1)?.endsWith('</li>')) {
 				const li = `<li><p>${renderInline(m[2])}</p></li>`;
 				out[out.length - 1] = out.at(-1)!.endsWith('</ul></li>') ? out.at(-1)!.replace(/<\/ul><\/li>$/, `${li}</ul></li>`) : out.at(-1)!.replace(/<\/li>$/, `<ul>${li}</ul></li>`);
 			} else { openList('ul'); out.push(`<li><p>${renderInline(m[2])}</p></li>`); }
-		} else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) { openList('ol'); out.push(`<li><p>${renderInline(m[1])}</p></li>`); }
-		else if (/^ {2,}/.test(line) && out.length && /(<\/p><\/li>|<\/p>)$/.test(out.at(-1)!)) {
-			out[out.length - 1] = out.at(-1)!.replace(/(<\/p><\/li>|<\/p>)$/, `<br>${renderInline(line.replace(/^ {2,}/, ''))}$1`);
+		} else if ((m = line.match(/^\s*(\d+)[.)]\s+(.*)$/))) {
+			const start = Math.max(1, parseInt(m[1], 10) || 1);
+			openList('ol', start);
+			out.push(`<li><p>${renderInline(m[2])}</p></li>`);
+		} else if (/^ {2,}/.test(line) && out.length && /(<\/p><\/li><\/ul><\/li>|<\/p><\/li>|<\/p>)$/.test(out.at(-1)!)) {
+			out[out.length - 1] = out.at(-1)!.replace(/(<\/p><\/li><\/ul><\/li>|<\/p><\/li>|<\/p>)$/, `<br>${renderInline(line.replace(/^ {2,}/, ''))}$1`);
 		} else { closeQuote(); closeList(); out.push(`<p>${renderInline(line)}</p>`); }
 	}
 	closeQuote(); closeList();

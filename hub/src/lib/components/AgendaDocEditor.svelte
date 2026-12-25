@@ -787,6 +787,8 @@
 		.gdoc-prose ul:not([data-type='taskList']) ul { list-style: circle; margin: 0.15em 0; }
 		.gdoc-prose ul:not([data-type='taskList']) ul ul { list-style: square; }
 		.gdoc-prose ol { list-style: decimal; padding-left: 1.55em; margin: 0.35em 0; }
+		.gdoc-prose ol > li { margin: 0.35em 0; }
+		.gdoc-prose ol > li > ul { margin: 0.2em 0 0.35em; }
 		.gdoc-prose li { margin: 0.2em 0; }
 		.gdoc-prose li > p { margin: 0.15em 0; }
 		.gdoc-prose ul[data-type='taskList'] { list-style: none; padding-left: 0; margin: 0.25em 0; }

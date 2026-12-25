@@ -56,7 +56,7 @@ export const load: PageServerLoad = async ({ params, url, locals: { env, viewer 
 		initialPeers: presence.peers ?? [],
 		initialDeck: presence.deck ?? { ...EMPTY_DECK_STATE },
 		initialRecording: presence.recording ?? { ...EMPTY_RECORDING_STATE },
-		initialAgenda: typeof presence.agenda === 'string' ? presence.agenda : (m.agenda || ''),
+		initialAgenda: m.agenda || (typeof presence.agenda === 'string' ? presence.agenda : ''),
 		initialPolls: Array.isArray(presence.polls) ? presence.polls : [],
 		opensAtMs: joinWindow.opensAtMs,
 		startAtMs: joinWindow.startAtMs,

@@ -109,3 +109,46 @@ test('htmlToMarkdown, docToStructuredSections, and docToParagraphs convert rich 
 	const paras = docToParagraphs('<p>First hive paragraph.</p><p>Second hive paragraph.</p>');
 	assert.deepEqual(paras, ['First hive paragraph.', 'Second hive paragraph.']);
 });
+
+test('sanitizeDocHtml preserves valid ordered-list start attribute and strips invalid values', () => {
+	const html =
+		'<ol start="3"><li><p>Third</p></li></ol>' +
+		'<ol start="1"><li><p>First</p></li></ol>' +
+		'<ol start="-2" onclick="alert(1)"><li><p>Neg</p></li></ol>' +
+		'<ol start="abc"><li><p>NaN</p></li></ol>';
+	const clean = sanitizeDocHtml(html);
+	assert.equal(
+		clean,
+		'<ol start="3"><li><p>Third</p></li></ol><ol><li><p>First</p></li></ol><ol><li><p>Neg</p></li></ol><ol><li><p>NaN</p></li></ol>'
+	);
+	assert.equal(sanitizeDocHtml(clean), clean);
+});
+
+test('markdownToEditorHtml and renderMarkdown keep sequential ordered lists with nested sub-bullets and explicit starts', () => {
+	const md = [
+		'1. **OpenAI Skydive**',
+		'  - Demo videos',
+		'  - Security trade-offs',
+		'2. **Interactive HTML UIs**',
+		'  - Hive status boards',
+		'',
+		'Intermission note',
+		'',
+		'3. **METR Report**'
+	].join('\n');
+
+	const editorHtml = markdownToEditorHtml(md);
+	assert.equal(
+		editorHtml,
+		'<ol>' +
+			'<li><p><strong>OpenAI Skydive</strong></p><ul><li><p>Demo videos</p></li><li><p>Security trade-offs</p></li></ul></li>' +
+			'<li><p><strong>Interactive HTML UIs</strong></p><ul><li><p>Hive status boards</p></li></ul></li>' +
+			'</ol>' +
+			'<p>Intermission note</p>' +
+			'<ol start="3"><li><p><strong>METR Report</strong></p></li></ol>'
+	);
+
+	const rendered = renderMarkdown(md);
+	assert.match(rendered, /<ol>\n<li><strong>OpenAI Skydive<\/strong><ul><li>Demo videos<\/li><li>Security trade-offs<\/li><\/ul><\/li>\n<li><strong>Interactive HTML UIs<\/strong><ul><li>Hive status boards<\/li><\/ul><\/li>\n<\/ol>/);
+	assert.match(rendered, /<ol start="3">\n<li><strong>METR Report<\/strong><\/li>\n<\/ol>/);
+});

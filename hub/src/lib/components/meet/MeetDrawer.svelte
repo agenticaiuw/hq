@@ -11,6 +11,7 @@ import {
 	type MeetPollKind,
 	type RecordingSession
 } from '$lib/meet';
+	import { sanitizeDocHtml } from '$lib/doc-html';
 	import { esc } from '$lib/ui';
 
 	export type DrawerTab = 'agenda' | 'votes' | 'slides' | 'people' | 'chat' | 'recordings';
@@ -144,7 +145,7 @@ import {
 
 	function renderAgendaHtml(raw: string): string {
 		if (!raw.trim()) return '';
-		if (/^\s*<(p|h[1-6]|ul|ol|div)/i.test(raw)) return raw;
+		if (/^\s*<(p|h[1-6]|ul|ol|div)/i.test(raw)) return sanitizeDocHtml(raw);
 		const lines = raw.split('\n');
 		const out: string[] = [];
 		for (const ln of lines) {
@@ -590,10 +591,17 @@ import {
 	.agenda-view { font-size: 0.9rem; line-height: 1.55; color: var(--fg); display: flex; flex-direction: column; gap: 6px; }
 	.agenda-view :global(h3), .agenda-view :global(h4) { margin: 6px 0 2px; font-size: 0.96rem; color: #fff; }
 	.agenda-view :global(p) { margin: 0; color: #e4e4e7; }
+	.agenda-view :global(ol) { list-style: decimal; margin: 4px 0; padding-left: 1.45em; display: flex; flex-direction: column; gap: 8px; }
+	.agenda-view :global(ul) { list-style: disc; margin: 4px 0 2px; padding-left: 1.3em; display: flex; flex-direction: column; gap: 3px; }
+	.agenda-view :global(ol > li) { color: #fff; }
+	.agenda-view :global(ol > li > ul) { font-size: 0.86rem; color: #d4d4d8; }
+	.agenda-view :global(ol > li > ul li) { color: #d4d4d8; }
+	.agenda-view :global(li > p) { margin: 0; }
+	.agenda-view :global(ol > li > p:first-child) { color: #fff; }
 	.agenda-view :global(.ag-num) { font-weight: 600; color: #fff; margin-top: 6px; }
 	.agenda-view :global(.ag-bul) { padding-left: 12px; color: #d4d4d8; font-size: 0.86rem; }
 	.agenda-view :global(.ag-gap) { height: 4px; }
-	.agenda-view :global(a) { color: #fca5a5; word-break: break-all; }
+	.agenda-view :global(a) { color: #fca5a5; overflow-wrap: anywhere; }
 
 	/* Votes & Polls tab */
 	.poll-list { display: flex; flex-direction: column; gap: 10px; }
