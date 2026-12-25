@@ -3,7 +3,8 @@
 	import { site } from '$lib/site';
 	const { nav } = site();
 
-	const idx = $derived(nav.findIndex((n) => n.href === page.url.pathname.replace(/\/$/, '') || n.href + '/' === page.url.pathname));
+	const norm = (href: string) => href.replace(/\/$/, '') || '/';
+	const idx = $derived(nav.findIndex((n) => norm(n.href) === norm(page.url.pathname)));
 	const prev = $derived(idx > 0 ? nav[idx - 1] : null);
 	const next = $derived(idx >= 0 && idx < nav.length - 1 ? nav[idx + 1] : null);
 </script>

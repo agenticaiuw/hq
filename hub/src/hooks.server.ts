@@ -7,7 +7,7 @@ import { isPublicMeetAccess } from '$lib/server/meet-studio';
 import { rebuildWebsiteQuietly } from '$lib/server/website';
 
 /** Pages and endpoints anyone can reach: sign-in, the iPhone app's API, MCP (bearer-auth), CLI download, public meeting forms, the team sign-up form, the website's text and newsletter signup, Badger's (signed with its token), signed share preview links, and iOS profiled's signed UDID enrollment callback. */
-const PUBLIC = [/^\/(login|verify|logout|done|privacy|join)$/, /^\/api\/app\//, /^\/mcp$/, /^\/cli\.mjs$/, /^\/f\/[^/]+$/, /^\/s\//, /^\/api\/site$/, /^\/api\/site\/photo\/[^/]+$/, /^\/api\/newsletter$/, /^\/api\/bot\//, /^\/api\/github\/webhook$/, /^\/api\/hive-iphone\/enroll$/];
+const PUBLIC = [/^\/(login|verify|logout|done|privacy|join)$/, /^\/robots\.txt$/, /^\/api\/app\//, /^\/mcp$/, /^\/cli\.mjs$/, /^\/f\/[^/]+$/, /^\/s\//, /^\/api\/site$/, /^\/api\/site\/photo\/[^/]+$/, /^\/api\/newsletter$/, /^\/api\/bot\//, /^\/api\/github\/webhook$/, /^\/api\/hive-iphone\/enroll$/];
 
 function safePagePreview(url: URL): { title: string; description: string } {
 	const p = url.pathname;
@@ -169,8 +169,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 		response.headers.set('X-Frame-Options', 'DENY');
 		response.headers.set('Referrer-Policy', 'same-origin');
 		response.headers.set('X-Content-Type-Options', 'nosniff');
-		// The public website content is the same for everyone; let it be cached briefly.
-		response.headers.set('Cache-Control', url.pathname === '/api/site' ? 'public, max-age=15' : 'no-store');
+		// The public website content and photos are public; keep their cache headers intact.
+		if (url.pathname === '/api/site') response.headers.set('Cache-Control', 'public, max-age=15');
+		else if (!url.pathname.startsWith('/api/site/photo/')) response.headers.set('Cache-Control', 'no-store');
 	} catch {
 		// Some responses (a proxied fetch) have fixed headers.
 	}

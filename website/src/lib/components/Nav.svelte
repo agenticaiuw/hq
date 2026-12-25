@@ -8,9 +8,13 @@
 	let scrolled = $state(false);
 	let open = $state(false);
 
-	const path = $derived(page.url.pathname.replace(/\/$/, '') || '/');
+	const norm = (href: string) => href.replace(/\/$/, '') || '/';
+	const path = $derived(norm(page.url.pathname));
 	/* A team's page (/teams/<key>) lights up Teams too. */
-	const isActive = (href: string) => path === href || (href !== '/' && path.startsWith(`${href}/`));
+	const isActive = (href: string) => {
+		const target = norm(href);
+		return path === target || (target !== '/' && path.startsWith(`${target}/`));
+	};
 
 	onMount(() => {
 		const onScroll = () => (scrolled = window.scrollY > 24);

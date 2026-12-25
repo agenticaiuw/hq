@@ -3,6 +3,7 @@
 
 User-agent: *
 Allow: /
+Disallow: /cdn-cgi/
 
 # Named explicitly so the intent is clear even if a host adds its own rules.
 User-agent: Googlebot
@@ -20,5 +21,6 @@ User-agent: Applebot
 User-agent: Applebot-Extended
 User-agent: DuckAssistBot
 Allow: /
+Disallow: /cdn-cgi/
 
 Sitemap: https://agenticaiuw.com/sitemap.xml

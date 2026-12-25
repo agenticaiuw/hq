@@ -316,10 +316,10 @@ export function buildContent(input: Partial<Sections>) {
 		pages,
 		nav: [
 			{ label: 'Home', id: 'home', href: '/', blurb: pages.home.blurb },
-			{ label: s.project.title, id: 'hive', href: '/hive', blurb: pages.hive.blurb },
-			{ label: 'Teams', id: 'teams', href: '/teams', blurb: pages.teams.blurb },
-			{ label: 'Events', id: 'events', href: '/events', blurb: pages.events.blurb },
-			{ label: 'Partners', id: 'partners', href: '/partners', blurb: pages.partners.blurb }
+			{ label: s.project.title, id: 'hive', href: '/hive/', blurb: pages.hive.blurb },
+			{ label: 'Teams', id: 'teams', href: '/teams/', blurb: pages.teams.blurb },
+			{ label: 'Events', id: 'events', href: '/events/', blurb: pages.events.blurb },
+			{ label: 'Partners', id: 'partners', href: '/partners/', blurb: pages.partners.blurb }
 		]
 	};
 }
