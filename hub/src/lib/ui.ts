@@ -90,6 +90,14 @@ export const avatarHue = (name: string) => {
 	return h;
 };
 
+export const sentEmailHref = (r: { id: number; thread_id: number | null }, showAuto: boolean, q = '') => {
+	const p = new URLSearchParams();
+	if (r.thread_id) (p.set('show', 'sent'), p.set('sent', String(r.id)));
+	if (showAuto) p.set('auto', '1');
+	if (q) p.set('q', q);
+	return r.thread_id ? `/email/${r.thread_id}?${p}` : `/email/sent/${r.id}${p.size ? `?${p}` : ''}`;
+};
+
 const TEAM_TONES: Record<string, string> = {
 	'exec board': 'exec',
 	'all leads': 'all-leads',
@@ -264,6 +272,7 @@ export const ERRORS: Record<string, string> = {
 	'inbox-address': 'Check the To, Cc and Bcc addresses. Separate them with commas.', 'inbox-when': 'Pick a send time later than now and within a year.',
 	'inbox-subject': 'Add a subject.', 'inbox-message': 'Write the message first.', 'inbox-empty': 'Write the reply first.',
 	'inbox-files': 'The files together have to be under 18 MB.', 'inbox-failed': 'The reply didn’t send. It’s saved below with the reason; try again.',
+	'inbox-partial': 'Sent to some recipients, while others failed. Check the message below for details.',
 	'inbox-email-failed': 'The email didn’t send. It’s saved below with the reason; try again.',
 	reason: 'Add a reason for canceling. It goes in the email to everyone.', 'reason-change': 'Add a reason for the new date or time. It goes in the email to everyone.',
 	summary: 'Enter a summary contribution of 1 to 10000 characters.', duration: 'Enter a duration from 1 to 1440 whole minutes.',

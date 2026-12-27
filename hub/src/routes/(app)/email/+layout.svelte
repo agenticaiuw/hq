@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import { disableScrollHandling, goto, invalidateAll, onNavigate } from '$app/navigation';
 	import PageHead from '$lib/components/PageHead.svelte';
-	import { avatarHue, dayGroup, initials, listDate } from '$lib/ui';
+	import { avatarHue, dayGroup, initials, listDate, sentEmailHref } from '$lib/ui';
 	import type { LayoutData } from './$types';
 
 	let { data, children }: { data: LayoutData; children: Snippet } = $props();
@@ -35,13 +35,7 @@
 		return `/email${p.size ? `?${p}` : ''}`;
 	};
 
-	const sentHref = (r: { id: number; thread_id: number | null }) => {
-		const p = new URLSearchParams();
-		if (r.thread_id) (p.set('show', 'sent'), p.set('sent', String(r.id)));
-		if (data.showAuto) p.set('auto', '1');
-		if (data.q) p.set('q', data.q);
-		return r.thread_id ? `/email/${r.thread_id}?${p}` : `/email/sent/${r.id}${p.size ? `?${p}` : ''}`;
-	};
+	const sentHref = (r: { id: number; thread_id: number | null }) => sentEmailHref(r, data.showAuto, data.q);
 	const threadHref = (id: number) => (data.q ? `/email/${id}?q=${encodeURIComponent(data.q)}` : `/email/${id}`);
 	const activeSentId = $derived.by(() => {
 		if (data.show !== 'sent') return null;
@@ -97,13 +91,12 @@
 	});
 
 	function byDay<T>(rows: T[], when: (row: T) => string) {
-		const out: { label: string; rows: T[] }[] = [];
+		const by = new Map<string, T[]>();
 		for (const r of rows) {
 			const label = dayGroup(when(r), data.zone);
-			if (out.at(-1)?.label !== label) out.push({ label, rows: [] });
-			out.at(-1)!.rows.push(r);
+			(by.get(label) ?? by.set(label, []).get(label)!).push(r);
 		}
-		return out;
+		return [...by, ].map(([label, list]) => ({ label, rows: list }));
 	}
 	const groups = $derived(byDay(data.threads, (t) => t.last_at));
 	const sentGroups = $derived(byDay(data.sent, (r) => r.created_at));
@@ -168,7 +161,7 @@
 										<span class="sender">{r.to_email}</span>
 										<time class="when" datetime={r.created_at}>{listDate(r.created_at, data.zone)}</time>
 										<span class="subject">{r.subject}</span>
-										<span class="preview">{#if r.status !== 'sent'}<span class="pill mail-{r.status}">{r.status}</span> {/if}{r.kind === 'inbox' ? '' : r.kind}</span>
+										<span class="preview">{#if r.status !== 'sent'}{@const st = r.status === 'failed' && r.error.startsWith('Partially sent') ? 'partial' : r.status}<span class="pill mail-{st}">{st}</span> {/if}{r.kind === 'inbox' ? '' : r.kind}</span>
 									</a>
 								</li>
 							{/each}
@@ -265,9 +258,23 @@
 	.read-pane :global(.read) { padding: 0; min-width: 0; }
 	.read-pane :global(.read-head) { position: sticky; top: 0; z-index: 1; padding: 11px 16px; background: var(--surface); border-bottom: 1px solid var(--line); border-radius: var(--radius) var(--radius) 0 0; }
 	@container (min-width: 760px) { .read-pane :global(.back) { display: none; } }
+	.read-pane :global(.tools) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+	.read-pane :global(.tools .btn) { min-height: 32px; padding: 0 11px; }
+	.read-pane :global(.steps) { display: inline-flex; gap: 2px; margin-left: auto; }
+	.read-pane :global(.icon-btn.off) { opacity: 0.35; cursor: default; }
+	.read-pane :global(.read .subject) { margin: 10px 0 0; font: 600 19px/1.36 var(--display); overflow-wrap: anywhere; }
+	.read-pane :global(.msg) { display: grid; gap: 12px; min-width: 0; padding: 14px 16px; }
+	.read-pane :global(.msg-head) { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+	.read-pane :global(.msg-head .pic), .read-pane :global(.folded .pic) { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: oklch(0.46 0.09 var(--hue)); color: #fff; font: 600 13px/1 var(--sans); }
+	.read-pane :global(.msg-who) { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+	.read-pane :global(.msg-side) { display: grid; justify-items: end; gap: 2px; margin-left: auto; }
+	.read-pane :global(.bcc-fold > summary) { cursor: pointer; text-decoration: underline; }
+	.read-pane :global(.bcc-all) { margin-top: 4px; padding: 8px 10px; max-height: 200px; overflow-y: auto; border-radius: 8px; background: var(--surface-2); overflow-wrap: anywhere; }
+	.read-pane :global(.body-frame) { display: block; width: 100%; min-height: 60px; border: 0; background: transparent; visibility: hidden; animation: frame-show 0s 2s forwards; }
+	@keyframes frame-show { to { visibility: visible; } }
 	.read-pane :global(.compose) { display: grid; gap: 10px; padding: 14px 16px 16px; }
 	.read-pane :global(.addr) { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line-strong); }
-	.read-pane :global(.addr label) { flex: none; width: 32px; color: var(--muted); font-size: 14px; }
+	.read-pane :global(.addr label) { flex: none; width: 56px; color: var(--muted); font-size: 14px; }
 	.read-pane :global(.addr input) { flex: 1; min-width: 0; border: 0; background: transparent; box-shadow: none; padding-inline: 0; }
 	.read-pane :global(.addr input:focus) { outline: none; }
 	.read-pane :global(.addr:focus-within) { border-bottom-color: var(--accent); }
@@ -278,4 +285,6 @@
 	.read-pane :global(.bcc-box input) { flex: 1 1 120px; min-height: 34px; }
 	.read-pane :global(.member-chip) { display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px 3px 10px; border-radius: 999px; background: var(--surface-3); font-size: 13px; }
 	.read-pane :global(.chip-x) { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 999px; background: none; color: var(--muted); cursor: pointer; }
+	.read-pane :global(.compose-hint) { margin: -4px 0 0; padding-left: 66px; }
+	@media (max-width: 520px) { .read-pane :global(.compose-hint) { padding-left: 0; } }
 </style>

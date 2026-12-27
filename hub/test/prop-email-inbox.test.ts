@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { forall } from './_prop.ts';
 import { batches, MAX_RECIPIENTS, type Mail } from '../src/lib/server/mail.ts';
-import { addressList, baseSubject, earliestThreadDate, frameHtml, parseHeaderDate, recipientsOk, replyTargets, splitQuote } from '../src/lib/server/inbox.ts';
+import { addressList, baseSubject, buildReplyHeadersPlan, earliestThreadDate, frameHtml, parseHeaderDate, recipientsOk, replyTargets, splitQuote, type BatchLookup, type ThreadMessageRef } from '../src/lib/server/inbox.ts';
 import { isDate } from '../src/lib/dates.ts';
 
 test('P5.1 recipientsOk x batches partition & RangeError guard', async () => {
@@ -117,5 +117,49 @@ test('P5.3 splitQuote, baseSubject, parseHeaderDate, earliestThreadDate, replyTa
 		assert.ok(validList !== null);
 		assert.equal(new Set(validList).size, validList.length);
 		assert.equal(addressList('good@wisc.edu, not-an-email'), null);
+	});
+});
+
+test('P5.4 buildReplyHeadersPlan per-recipient batch threading partition & no-duplicate invariants', async () => {
+	await forall('reply-headers-plan', { runs: 250 }, (rng) => {
+		const pool = Array.from({ length: rng.int(2, 20) }, (_, i) => `u${i}@wisc.edu`);
+		const depth = rng.int(1, 5), messages: ThreadMessageRef[] = [], batchLookup: BatchLookup = new Map();
+		let prevId = '', refs: string[] = [];
+		for (let d = 1; d <= depth; d++) {
+			const dir: 'in' | 'out' = d === 1 && rng.bool(0.3) ? 'in' : 'out', nb = dir === 'in' ? 1 : rng.int(1, 4), primaryId = `m${d}-b0@test.org`;
+			messages.push({ id: d, direction: dir, message_id: primaryId, in_reply_to: prevId, refs: refs.join(' ') });
+			if (dir === 'out') {
+				const per = new Map<string, string>();
+				for (const email of pool) if (rng.bool(0.85)) per.set(email, `m${d}-b${rng.int(0, nb - 1)}@test.org`);
+				batchLookup.set(d, per);
+			}
+			refs = [...refs, primaryId];
+			prevId = primaryId;
+		}
+		const vis = rng.bool(0.35), to = vis ? [pool[0]] : [], cc = vis && pool.length > 2 && rng.bool(0.4) ? [pool[1]] : [];
+		const bcc = [...rng.subset(pool.filter((e) => !to.includes(e) && !cc.includes(e)), 0.8), ...(rng.bool(0.4) ? ['new@wisc.edu'] : [])];
+		return { messages, batchLookup, to, cc, bcc };
+	}, ({ messages, batchLookup, to, cc, bcc }) => {
+		if (!to.length && !bcc.length) return;
+		const plan = buildReplyHeadersPlan(messages, messages[messages.length - 1], batchLookup, { to, cc, bcc });
+		const flatBcc = plan.groups.flatMap((g) => g.bcc);
+		assert.deepEqual([...flatBcc].sort(), [...bcc].sort());
+		assert.equal(flatBcc.length, bcc.length);
+		if (to.length || cc.length) {
+			assert.deepEqual(plan.groups[0].to, to);
+			assert.deepEqual(plan.groups[0].cc, cc);
+			for (const ex of plan.groups.slice(1)) (assert.deepEqual(ex.to, []), assert.deepEqual(ex.cc, []));
+		}
+		for (const g of plan.groups) {
+			assert.ok(g.refs.length <= 20 && new Set(g.refs).size === g.refs.length);
+			for (const r of [...g.to, ...g.bcc]) {
+				const exp = messages.map((m) => batchLookup.get(m.id)?.get(r) || (m.direction === 'in' || !batchLookup.get(m.id)?.size ? m.message_id : '')).filter(Boolean);
+				if (exp.length) {
+					if (g.to.includes(r) && r !== g.to[0]) continue;
+					assert.equal(g.inReplyTo, exp[exp.length - 1]);
+					for (const id of exp) assert.ok(g.refs.includes(id));
+				} else assert.equal(g.inReplyTo, plan.defaultInReplyTo);
+			}
+		}
 	});
 });

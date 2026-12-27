@@ -259,6 +259,7 @@ form.inline { display: inline; margin: 0; }
 .callout { background: var(--surface-2); border-radius: var(--radius); padding: 12px 16px; margin-bottom: 32px; }
 .flash { border-radius: 10px; padding: 10px 14px; margin-bottom: 20px; }
 .flash.ok { background: var(--good-surface); color: var(--good); }
+.flash.warn { background: var(--warn-surface); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
 .flash.err { background: var(--danger-surface); color: var(--danger); }
 .system-notices { position: fixed; z-index: 100; top: 18px; right: 18px; display: grid; gap: 8px; width: min(380px, calc(100vw - 36px)); }
 .system-notice { display: flex; align-items: flex-start; gap: 11px; padding: 14px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--raised); color: var(--fg); box-shadow: var(--shadow); font-size: 14px; }
@@ -309,7 +310,7 @@ a.icon-btn { text-decoration: none; }
 .pill { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; background: var(--surface-2); color: var(--muted); }
 .pill[class*='att-'], .pill[class*='mail-'] { text-transform: capitalize; }
 .pill.overdue, .pill.att-absent, .pill.mail-failed { background: var(--danger-surface); color: var(--danger); border: 1px solid var(--danger-border); font-weight: 600; }
-.pill.today, .pill.att-late { background: var(--warn-surface); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); font-weight: 600; }
+.pill.today, .pill.att-late, .pill.mail-partial { background: var(--warn-surface); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); font-weight: 600; }
 .pill.soon { color: var(--fg); }
 .pill.done, .pill.att-present, .pill.mail-sent { background: var(--good-surface); color: var(--good); border: 1px solid color-mix(in srgb, var(--good) 40%, transparent); font-weight: 600; }
 .pill.att-excused { background: color-mix(in srgb, var(--blue) 18%, var(--surface)); color: var(--blue); border: 1px solid color-mix(in srgb, var(--blue) 45%, transparent); font-weight: 600; }

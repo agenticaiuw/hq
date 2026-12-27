@@ -159,6 +159,7 @@
 					<input id="compose-bcc" name="bcc" bind:this={bccEl} bind:value={bcc} autocomplete="off" placeholder={audience ? 'Add more Bcc…' : ''} />
 				</div>
 			</div>
+			{#if audience}<p class="muted small compose-hint">Sent via Bcc so recipients’ addresses stay private; replies in this thread still thread per recipient.</p>{/if}
 		{/if}
 		<div class="addr"><label for="compose-subject">Subject</label><input id="compose-subject" name="subject" bind:this={subjectEl} bind:value={subject} required maxlength={500} autocomplete="off" /></div>
 
@@ -182,7 +183,6 @@
 <style>
 	.head-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 	.title { margin: 0; font: 600 19px/1.36 var(--display); }
-	.compose-new :global(.addr label) { width: 56px; }
 	.quick-groups { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 66px; }
 	.group-pill { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--muted); font: 500 12.5px/1.2 var(--sans); cursor: pointer; }
 	.group-pill.active { color: var(--fg); background: color-mix(in srgb, var(--accent) 18%, var(--surface-2)); border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }

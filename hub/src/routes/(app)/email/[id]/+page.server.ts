@@ -44,7 +44,7 @@ async function readCompose(request: Request, back: string, env: Env, tid: number
 	const form = await readForm(request);
 	const mode = form.mode === 'forward' ? 'forward' : 'reply';
 	const [to, cc, bcc] = [addressList(str(form.to, 2000)), addressList(str(form.cc, 2000)), addressList(str(form.bcc, 20_000))];
-	const [text, html] = [str(form.text, 50_000), str(form.html, 120_000)];
+	const [subject, text, html] = [str(form.subject, 500), str(form.text, 50_000), str(form.html, 120_000)];
 	if (!to || !cc || !bcc) redirect(303, errUrl('inbox-address'));
 	const ccOnly = cc.filter((e) => !to.includes(e));
 	const sameBccOf = typeof form.same_bcc_of === 'string' && /^[0-9]+$/.test(form.same_bcc_of) ? Number(form.same_bcc_of) : null;
@@ -58,7 +58,7 @@ async function readCompose(request: Request, back: string, env: Env, tid: number
 	if (!inlineImages) redirect(303, errUrl('inbox-files'));
 	if (!text && !inlineImages.length && mode === 'reply') redirect(303, errUrl('inbox-empty'));
 	const of = typeof form.of === 'string' && /^[0-9]+$/.test(form.of) ? Number(form.of) : null;
-	const input: SendInput = { mode, of, to, cc: ccOnly, bcc: bccOnly, text: text || (inlineImages.length ? '[Image]' : ''), html, files, inlineImages };
+	const input: SendInput = { mode, of, to, cc: ccOnly, bcc: bccOnly, ...(subject ? { subject } : {}), text: text || (inlineImages.length ? '[Image]' : ''), html, files, inlineImages };
 	return { form, input };
 }
 
@@ -80,7 +80,7 @@ export const actions: Actions = {
 			await run(locals.env.DB, "UPDATE inbox_threads SET status = 'done' WHERE id = ?", tid);
 			redirect(303, showPart ? `${back}?${showPart}ok=${ok}-done#end` : `/email?ok=${ok}-done`);
 		}
-		redirect(303, `${back}?${showPart}${sent.ok ? `ok=${ok}` : 'error=inbox-failed'}#${sent.ok ? 'end' : 'reply'}`);
+		redirect(303, `${back}?${showPart}${sent.ok ? `ok=${ok}` : sent.deliveredCount ? 'error=inbox-partial' : 'error=inbox-failed'}#${sent.ok || sent.deliveredCount ? 'end' : 'reply'}`);
 	},
 	schedule: async ({ params, request, url, locals }) => {
 		const tid = (await resolveTid(params, locals))!;

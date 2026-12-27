@@ -12,7 +12,8 @@ function fakeEnv() {
 	sql.exec(readFileSync(new URL('../migrations/0037_inbox.sql', import.meta.url), 'utf8'));
 	sql.exec(readFileSync(new URL('../migrations/0039_inbox_send.sql', import.meta.url), 'utf8'));
 	sql.exec(readFileSync(new URL('../migrations/0045_inbox_original.sql', import.meta.url), 'utf8'));
-	sql.exec('CREATE TABLE email_log (id INTEGER PRIMARY KEY, to_email TEXT, subject TEXT, kind TEXT, status TEXT, error TEXT, html TEXT, bcc TEXT);');
+	sql.exec(readFileSync(new URL('../migrations/0100_email_threading_and_suppressions.sql', import.meta.url), 'utf8'));
+	sql.exec("CREATE TABLE email_log (id INTEGER PRIMARY KEY, to_email TEXT, subject TEXT, kind TEXT, status TEXT NOT NULL CHECK (status IN ('sent', 'failed', 'logged')), error TEXT, html TEXT, bcc TEXT);");
 	const fix = (p: unknown[]) => p.map((x) => (x instanceof ArrayBuffer ? new Uint8Array(x) : x)) as never[];
 	const prepare = (q: string) => {
 		let params: unknown[] = [];
@@ -513,4 +514,81 @@ test('frameHtml disables vertical iframe scrollbars and locks auto height to pre
 	assert.match(out, /overflow-y:hidden!important/);
 	assert.match(out, /height:auto!important/);
 	assert.match(out, /display:flow-root/);
+});
+
+test('multi-batch BCC broadcasts thread per recipient, keep custom subjects, and match inbound replies from any batch', async () => {
+	const { env, sql } = fakeEnv();
+	delete (env as { DEV_MODE?: string }).DEV_MODE;
+	const sent: { msg: Parameters<SendEmailBinding['send']>[0]; id: string }[] = [];
+	env.EMAIL = { send: async (msg) => { const id = `b-${sent.length + 1}@agenticaiuw.com`; sent.push({ msg, id }); return { messageId: `<${id}>` }; } };
+	const roster = Array.from({ length: 115 }, (_, i) => `u${String(i).padStart(3, '0')}@wisc.edu`);
+	const r1 = await sendNewMessage(env, null, 'Winter AI Chit Chat Tomorrow 1:30PM CST!', { to: [], cc: [], bcc: roster, text: 'Tomorrow!', files: [] }, 'America/Chicago');
+	assert.equal(r1.ok, true);
+	assert.equal(sent.length, 3);
+	const tid = r1.threadId!, m1By = new Map(sent.flatMap((s) => ((s.msg.bcc ?? []) as string[]).map((r) => [r, s.id] as const)));
+	const b2 = sent.length;
+	assert.equal((await sendMessage(env, null, tid, { mode: 'reply', of: null, to: [], cc: [], bcc: [...roster, 'newbie@wisc.edu'], text: 'Today!', files: [] }, 'America/Chicago')).ok, true);
+	const m2By = new Map<string, string>();
+	for (const s of sent.slice(b2)) for (const r of (s.msg.bcc ?? []) as string[]) {
+		const exp = m1By.get(r) ?? sent[0].id;
+		assert.deepEqual([s.msg.headers?.['In-Reply-To'], s.msg.headers?.References], [`<${exp}>`, `<${exp}>`]);
+		m2By.set(r, s.id);
+	}
+	assert.equal(m2By.size, 116);
+	const b3 = sent.length;
+	assert.equal((await sendMessage(env, null, tid, { mode: 'reply', of: null, to: [], cc: [], bcc: roster, subject: 'Starting now: Winter AI Chit Chat', text: 'Join!', files: [] }, 'America/Chicago')).ok, true);
+	for (const s of sent.slice(b3)) {
+		assert.equal(s.msg.subject, 'Starting now: Winter AI Chit Chat');
+		for (const r of (s.msg.bcc ?? []) as string[]) assert.deepEqual([s.msg.headers?.['In-Reply-To'], s.msg.headers?.References], [`<${m2By.get(r)}>`, `<${m1By.get(r)}> <${m2By.get(r)}>`]);
+	}
+	assert.equal(await receiveEmail(env, eml([`From: S <${roster[110]}>`, 'To: team@agenticaiuw.com', 'Subject: Question', 'Message-ID: <q1@wisc.edu>', `In-Reply-To: <${m1By.get(roster[110])}>`, '', 'Recorded?'])), tid);
+	assert.equal(await receiveEmail(env, eml([`From: S <${roster[112]}>`, 'To: team@agenticaiuw.com', 'Subject: Re: Winter AI Chit Chat Tomorrow 1:30PM CST!', 'Message-ID: <q2@wisc.edu>', '', 'Joining!'])), tid);
+	sql.exec("INSERT INTO members (id, name) VALUES (1, 'Evan Liu')");
+	const at = Date.parse('2026-12-28T15:00:00Z');
+	await scheduleMessage(env, 1, tid, { mode: 'reply', of: null, to: ['jane@acme.com'], cc: [], bcc: [], subject: 'Updated: Today', text: 'Soon', files: [] }, at);
+	assert.deepEqual(await sendDueScheduled(env, new Date(at)), { sent: 1, failed: 0 });
+	assert.equal((await threadMessages(env.DB, tid)).at(-1)!.subject, 'Updated: Today');
+});
+
+test('E_RECIPIENT_SUPPRESSED binary-splits batches, caches suppressions, threads replies, self-heals, and keeps partial Message-IDs', async () => {
+	const { env, sql } = fakeEnv();
+	delete (env as { DEV_MODE?: string }).DEV_MODE;
+	const cfSup = new Set(['u017@wisc.edu', 'u083@wisc.edu']);
+	const delivered: { msg: Parameters<SendEmailBinding['send']>[0]; id: string }[] = [];
+	let calls = 0;
+	env.EMAIL = {
+		send: async (msg) => {
+			calls++;
+			const addrs = [...(msg.to ? [typeof msg.to === 'string' ? msg.to : (msg.to as { email: string }).email] : []), ...((msg.bcc ?? []) as (string | { email: string })[]).map((x) => (typeof x === 'string' ? x : x.email))];
+			if (addrs.some((a) => cfSup.has(a.toLowerCase()))) throw Object.assign(new Error('This email address has been suppressed'), { code: 'E_RECIPIENT_SUPPRESSED' });
+			const id = `ok-${delivered.length + 1}@agenticaiuw.com`;
+			delivered.push({ msg, id });
+			return { messageId: `<${id}>` };
+		}
+	};
+	const roster = Array.from({ length: 110 }, (_, i) => `u${String(i).padStart(3, '0')}@wisc.edu`);
+	const r1 = await sendNewMessage(env, null, 'Chit Chat Tomorrow', { to: [], cc: [], bcc: roster, text: 'Hello!', files: [] }, 'America/Chicago');
+	assert.equal(r1.ok, true);
+	assert.equal(r1.deliveredCount, 108);
+	assert.deepEqual([...(r1.suppressed ?? [])].sort(), ['u017@wisc.edu', 'u083@wisc.edu']);
+	assert.deepEqual(delivered.flatMap((d) => (d.msg.bcc ?? []) as string[]).sort(), roster.filter((e) => !cfSup.has(e)).sort());
+	const [m1] = await threadMessages(env.DB, r1.threadId!);
+	assert.ok(m1.message_id && !m1.error && /108 recipients.*2 suppressed addresses skipped/.test(m1.delivery_note ?? ''));
+	assert.equal((sql.prepare('SELECT status FROM email_log ORDER BY id DESC LIMIT 1').get() as { status: string }).status, 'sent');
+	const m1By = new Map(delivered.flatMap((d) => ((d.msg.bcc ?? []) as string[]).map((r) => [r, d.id] as const)));
+	const c0 = calls, d0 = delivered.length;
+	assert.equal((await sendMessage(env, null, r1.threadId!, { mode: 'reply', of: m1.id, to: [], cc: [], bcc: roster, text: 'Soon!', files: [] }, 'America/Chicago')).ok, true);
+	assert.equal(calls - c0, delivered.length - d0);
+	for (const d of delivered.slice(d0)) for (const r of (d.msg.bcc ?? []) as string[]) assert.equal(d.msg.headers?.['In-Reply-To'], `<${m1By.get(r)}>`);
+	cfSup.delete('u017@wisc.edu');
+	assert.equal((await sendNewMessage(env, null, 'Direct', { to: ['u017@wisc.edu'], cc: [], bcc: [], text: 'Hi', files: [] }, 'America/Chicago')).ok, true);
+	assert.deepEqual((sql.prepare('SELECT email FROM email_suppressions ORDER BY email').all() as { email: string }[]).map((r) => r.email), ['u083@wisc.edu']);
+	let n = 0;
+	env.EMAIL = { send: async () => (++n === 2 ? Promise.reject(new Error('503 outage')) : { messageId: `<p-${n}@agenticaiuw.com>` }) };
+	const partial = await sendNewMessage(env, null, 'Partial', { to: [], cc: [], bcc: Array.from({ length: 60 }, (_, i) => `p${i}@wisc.edu`), text: 'Hi', files: [] }, 'America/Chicago');
+	assert.deepEqual([partial.ok, partial.deliveredCount, partial.failedCount], [false, 50, 10]);
+	assert.equal((sql.prepare('SELECT status FROM email_log ORDER BY id DESC LIMIT 1').get() as { status: string }).status, 'failed');
+	const [pm] = await threadMessages(env.DB, partial.threadId!);
+	assert.equal(pm.message_id, 'p-1@agenticaiuw.com');
+	assert.match(pm.delivery_note ?? '', /Partially sent \(50 delivered, 10 failed\)/);
 });

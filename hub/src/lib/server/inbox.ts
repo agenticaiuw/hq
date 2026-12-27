@@ -1,7 +1,7 @@
 import PostalMime, { type Address, type Attachment } from 'postal-mime';
 import { normalizeSafeUrl, sanitizeHtmlTokens } from '../doc-html.ts';
 import { all, first, run } from './db.ts';
-import { MAX_RECIPIENTS, sendMail, type SendResult } from './mail.ts';
+import { MAX_RECIPIENTS, sendMailGroups, type Mail, type SendResult } from './mail.ts';
 import type { Env } from '../types.ts';
 
 export const REPLY_FILES_LIMIT = 18 * 1024 * 1024;
@@ -12,17 +12,17 @@ export type InboxAttachment = { id: number; message_id: number; name: string; me
 export type InboxMessage = {
 	id: number; thread_id: number; direction: 'in' | 'out'; message_id: string; in_reply_to: string; refs: string;
 	from_name: string; from_email: string; reply_to: string; to_emails: string; cc_emails: string; bcc_emails: string;
-	subject: string; text: string; html: string; sender: string | null; error: string; created_at: string;
+	subject: string; text: string; html: string; sender: string | null; error: string; delivery_note?: string; created_at: string;
 };
 export type SentEmail = { id: number; to_email: string; subject: string; kind: string; status: string; error: string; created_at: string; thread_id: number | null };
 export type InlineImageInput = { cid: string; name: string; type: string; bytes: ArrayBuffer };
 export type SendInput = {
 	mode: 'reply' | 'forward' | 'new'; of: number | null; to: string[]; cc: string[]; bcc: string[];
-	text: string; html?: string; files: { name: string; type: string; bytes: ArrayBuffer }[]; inlineImages?: InlineImageInput[];
+	subject?: string; text: string; html?: string; files: { name: string; type: string; bytes: ArrayBuffer }[]; inlineImages?: InlineImageInput[];
 };
 export type InboxScheduled = {
 	id: number; thread_id: number; mode: 'reply' | 'forward' | 'new'; of_message: number | null;
-	to_emails: string; cc_emails: string; bcc_emails: string; text: string; files: string;
+	to_emails: string; cc_emails: string; bcc_emails: string; subject?: string; text: string; files: string;
 	send_at: string; created_by: number | null; sender?: string | null;
 };
 
@@ -63,8 +63,13 @@ type Parsed = Awaited<ReturnType<typeof PostalMime.parse>>;
 async function findThread(db: D1Database, email: Parsed, from: string): Promise<number | null> {
 	const refs = [...messageIds(email.inReplyTo), ...messageIds(email.references)].slice(-20);
 	if (refs.length) {
-		const hit = await first<{ thread_id: number }>(db, `SELECT thread_id FROM inbox_messages WHERE message_id IN (${refs.map(() => '?').join(', ')}) ORDER BY id DESC LIMIT 1`, ...refs);
+		const qs = refs.map(() => '?').join(', ');
+		const hit = await first<{ thread_id: number }>(db, `SELECT thread_id FROM inbox_messages WHERE message_id IN (${qs}) ORDER BY id DESC LIMIT 1`, ...refs);
 		if (hit) return hit.thread_id;
+		const batchHit = await first<{ thread_id: number }>(
+			db, `SELECT m.thread_id FROM inbox_message_batches b JOIN inbox_messages m ON m.id = b.inbox_message_id WHERE b.rfc_message_id IN (${qs}) ORDER BY b.id DESC LIMIT 1`, ...refs
+		).catch(() => null);
+		if (batchHit) return batchHit.thread_id;
 	}
 	const subject = baseSubject(email.subject ?? '');
 	const ticketMatch = subject.match(/^([a-z]{2,12}-\d+)\b/);
@@ -79,7 +84,7 @@ async function findThread(db: D1Database, email: Parsed, from: string): Promise<
 	const rows = await all<{ thread_id: number; subject: string }>(
 		db,
 		`SELECT m.thread_id, t.subject FROM inbox_messages m JOIN inbox_threads t ON t.id = m.thread_id
-		 WHERE t.merged_into IS NULL AND t.last_at > ? AND (lower(m.from_email) = ? OR replace(',' || lower(m.to_emails) || ',' || lower(m.cc_emails) || ',', ' ', '') LIKE '%,' || ? || ',%')
+		 WHERE t.merged_into IS NULL AND t.last_at > ? AND (lower(m.from_email) = ? OR replace(',' || lower(m.to_emails) || ',' || lower(m.cc_emails) || ',' || lower(m.bcc_emails) || ',', ' ', '') LIKE '%,' || ? || ',%')
 		 ORDER BY m.id DESC LIMIT 50`,
 		since, from, from
 	);
@@ -175,7 +180,7 @@ export const sentList = (db: D1Database, query = '', includeAuto = false) => {
 	const kindWhere = includeAuto ? "e.kind != 'login'" : "e.kind = 'inbox'";
 	const threadSub = `CASE WHEN e.kind = 'inbox' THEN (SELECT COALESCE(t.merged_into, m.thread_id) FROM inbox_messages m JOIN inbox_threads t ON t.id = m.thread_id WHERE m.direction = 'out' AND m.subject = e.subject ORDER BY abs(julianday(m.created_at) - julianday(e.created_at)) ASC, m.id DESC LIMIT 1) ELSE NULL END AS thread_id`;
 	const search = q ? " AND (e.to_email LIKE ?1 ESCAPE '\\' OR e.subject LIKE ?1 ESCAPE '\\' OR e.kind LIKE ?1 ESCAPE '\\')" : '';
-	return all<SentEmail>(db, `SELECT e.id, e.to_email, e.subject, e.kind, e.status, e.error, e.created_at, ${threadSub} FROM email_log e WHERE ${kindWhere}${search} ORDER BY e.id DESC LIMIT 150`, ...(q ? [escLike(q)] : []));
+	return all<SentEmail>(db, `SELECT e.id, e.to_email, e.subject, e.kind, e.status, e.error, e.created_at, ${threadSub} FROM email_log e WHERE ${kindWhere}${search} ORDER BY e.created_at DESC, e.id DESC LIMIT 150`, ...(q ? [escLike(q)] : []));
 };
 
 export const isForward = (subject: string) => /^\s*(fwd?|fw)\s*:/i.test(subject);
@@ -383,19 +388,76 @@ const list = (s: string) => s.split(', ').filter(Boolean);
 const author = (env: Env, m: InboxMessage) =>
 	m.direction === 'in' ? (m.from_name ? `${m.from_name} <${m.from_email}>` : m.from_email) : `${env.MAIL_FROM_NAME} <${env.MAIL_FROM}>`;
 
-export async function sendMessage(env: Env, senderId: number | null, threadId: number, input: SendInput, zone: string) {
+export type ThreadMessageRef = Pick<InboxMessage, 'id' | 'direction' | 'message_id' | 'in_reply_to' | 'refs'>;
+export type BatchLookup = Map<number, Map<string, string>>;
+export type ReplyHeaderGroup = { to: string[]; cc: string[]; bcc: string[]; inReplyTo: string; refs: string[] };
+
+export function buildReplyHeadersPlan(
+	messages: ThreadMessageRef[],
+	of: ThreadMessageRef,
+	batchLookup: BatchLookup,
+	recipients: { to: string[]; cc: string[]; bcc: string[] }
+): { defaultInReplyTo: string; defaultRefs: string[]; groups: ReplyHeaderGroup[] } {
+	const byMsgId = new Map<string, ThreadMessageRef>();
+	for (const m of messages) {
+		if (m.message_id) byMsgId.set(m.message_id, m);
+		for (const rfcId of batchLookup.get(m.id)?.values() ?? []) if (rfcId) byMsgId.set(rfcId, m);
+	}
+	const chain: ThreadMessageRef[] = [], seen = new Set<number>();
+	for (let cur: ThreadMessageRef | undefined = of; cur && !seen.has(cur.id) && chain.length < 20; cur = cur.in_reply_to ? byMsgId.get(cur.in_reply_to) : undefined) (seen.add(cur.id), chain.unshift(cur));
+	const chainIds = new Set(chain.flatMap((m) => [m.message_id, ...(batchLookup.get(m.id)?.values() ?? [])]).filter(Boolean));
+	const externalPrefix = (chain[0]?.refs ?? '').split(' ').filter((r) => r && !chainIds.has(r));
+	const defaultRefs = [...new Set([...of.refs.split(' ').filter(Boolean), of.message_id].filter(Boolean))].slice(-20);
+	const defaultInReplyTo = of.message_id || '';
+	const headersFor = (email: string) => {
+		const e = email.trim().toLowerCase(), matched = chain.map((m) => {
+			const per = batchLookup.get(m.id);
+			return per?.get(e) || ((m.direction === 'in' || !per?.size) ? m.message_id : '');
+		}).filter(Boolean);
+		return matched.length ? { inReplyTo: matched[matched.length - 1], refs: [...new Set([...externalPrefix, ...matched])].slice(-20) } : { inReplyTo: defaultInReplyTo, refs: defaultRefs };
+	};
+	const keyOf = (h: { inReplyTo: string; refs: string[] }) => `${h.inReplyTo}\0${h.refs.join(' ')}`;
+	const groupBcc = (emails: string[]) => {
+		const byKey = new Map<string, ReplyHeaderGroup>();
+		for (const email of emails) {
+			const h = headersFor(email), k = keyOf(h);
+			(byKey.get(k) ?? byKey.set(k, { to: [], cc: [], bcc: [], ...h }).get(k)!).bcc.push(email);
+		}
+		return [...byKey.values()];
+	};
+	if (!recipients.to.length && !recipients.cc.length) return { defaultInReplyTo, defaultRefs, groups: groupBcc(recipients.bcc) };
+	const primary = recipients.to.length ? headersFor(recipients.to[0]) : { inReplyTo: defaultInReplyTo, refs: defaultRefs };
+	const pk = keyOf(primary), primaryBcc: string[] = [], otherBcc: string[] = [];
+	for (const email of recipients.bcc) (keyOf(headersFor(email)) === pk ? primaryBcc : otherBcc).push(email);
+	return { defaultInReplyTo, defaultRefs, groups: [{ to: recipients.to, cc: recipients.cc, bcc: primaryBcc, ...primary }, ...groupBcc(otherBcc)] };
+}
+
+async function loadThreadBatches(db: D1Database, ids: number[]): Promise<BatchLookup> {
+	const map: BatchLookup = new Map();
+	if (!ids.length) return map;
+	const rows = await all<{ inbox_message_id: number; rfc_message_id: string; recipients: string }>(
+		db, 'SELECT inbox_message_id, rfc_message_id, recipients FROM inbox_message_batches WHERE inbox_message_id IN (SELECT value FROM json_each(?)) ORDER BY id ASC', JSON.stringify(ids)
+	).catch(() => []);
+	for (const r of rows) {
+		const per = map.get(r.inbox_message_id) ?? map.set(r.inbox_message_id, new Map()).get(r.inbox_message_id)!;
+		for (const raw of r.recipients.split(',')) { const e = raw.trim().toLowerCase(); if (e) per.set(e, r.rfc_message_id); }
+	}
+	return map;
+}
+
+export async function sendMessage(env: Env, senderId: number | null, threadId: number, input: SendInput, zone: string): Promise<SendResult> {
 	const thread = await threadById(env.DB, threadId);
 	if (!thread) return { ok: false, error: 'Thread not found.' };
 	if (!recipientsOk(input.to, input.cc, input.bcc)) return { ok: false, error: 'Check the To, Cc and Bcc addresses.' };
 	const isNew = input.mode === 'new', forward = input.mode === 'forward';
 	const messages = isNew ? [] : await threadMessages(env.DB, threadId);
 	const of = isNew ? undefined : (messages.find((m) => m.id === input.of) ?? messages[messages.length - 1]);
-	const refs = of && !forward ? [...of.refs.split(' ').filter(Boolean), of.message_id].filter(Boolean).slice(-20) : [];
-	const subject = isNew
+	const defaultSubject = isNew
 		? thread.subject
 		: forward
 			? (/^\s*(fwd?|fw)\s*:/i.test(thread.subject) ? thread.subject : `Fwd: ${thread.subject}`)
 			: (/^\s*re\s*:/i.test(thread.subject) ? thread.subject : `Re: ${thread.subject}`);
+	const subject = (!isNew && input.subject?.trim().slice(0, 500)) || defaultSubject;
 
 	let quoteText = '', quoteHtml = '', forwarded: { key: string; name: string; media_type: string; size: number }[] = [];
 	if (of) {
@@ -426,30 +488,36 @@ export async function sendMessage(env: Env, senderId: number | null, threadId: n
 	for (let i = 0; i < inlineImages.length; i++) bodyHtml = bodyHtml.replaceAll(`src="cid:${escape(inlineImages[i].cid)}"`, `src="${escape(`${appBase}/s/mail-img/${inlineIds[i]}`)}"`);
 	const fullHtml = `<div style="font-family:system-ui,sans-serif;line-height:1.55">${bodyHtml}${quoteHtml}</div>`;
 
-	const [to, ...alsoTo] = input.to;
-	const mailBase = {
-		cc: [...alsoTo, ...input.cc].map((email) => ({ name: '', email })),
-		subject, text: plainText + quoteText, html: fullHtml, kind: 'inbox',
-		headers: {
-			...(!isNew && !forward && of?.message_id ? { 'In-Reply-To': `<${of.message_id}>` } : {}),
-			...(refs.length ? { References: refs.map((r) => `<${r}>`).join(' ') } : {})
-		},
-		attachments: [
-			...carried.map((f) => ({ filename: cleanName(f.name), content: toBase64(f.bytes), mimeType: f.media_type })),
-			...input.files.map((f) => ({ filename: cleanName(f.name), content: toBase64(f.bytes), mimeType: f.type }))
-		]
+	const attachments = [
+		...carried.map((f) => ({ filename: cleanName(f.name), content: toBase64(f.bytes), mimeType: f.media_type })),
+		...input.files.map((f) => ({ filename: cleanName(f.name), content: toBase64(f.bytes), mimeType: f.type }))
+	];
+	const base = { subject, text: plainText + quoteText, html: fullHtml, kind: 'inbox', attachments };
+	const toMail = (g: ReplyHeaderGroup): Mail => {
+		const [to, ...alsoTo] = g.to;
+		const cc = [...alsoTo, ...g.cc].map((email) => ({ name: '', email })), bcc = g.bcc.map((email) => ({ name: '', email }));
+		const headers = { ...(g.inReplyTo ? { 'In-Reply-To': `<${g.inReplyTo}>` } : {}), ...(g.refs.length ? { References: g.refs.map((r) => `<${r}>`).join(' ') } : {}) };
+		return to ? { ...base, to: { name: '', email: to }, cc, bcc, headers } : { ...base, cc, bcc, headers };
 	};
-	const bcc = input.bcc.map((email) => ({ name: '', email }));
-	const result = await sendMail(env, to ? { ...mailBase, to: { name: '', email: to }, bcc } : { ...mailBase, bcc });
+	const plan = !isNew && !forward && of
+		? buildReplyHeadersPlan(messages, of, await loadThreadBatches(env.DB, messages.map((m) => m.id)), { to: input.to, cc: input.cc, bcc: input.bcc })
+		: { defaultInReplyTo: '', defaultRefs: [] as string[], groups: [{ to: input.to, cc: input.cc, bcc: input.bcc, inReplyTo: '', refs: [] as string[] }] };
+	const result = await sendMailGroups(env, plan.groups.map(toMail));
 
 	const row = await first<{ id: number }>(
 		env.DB,
-		`INSERT INTO inbox_messages (thread_id, direction, message_id, in_reply_to, refs, from_name, from_email, to_emails, cc_emails, bcc_emails, subject, text, html, sent_by, error)
-		 VALUES (?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-		threadId, result.messageId ?? '', !isNew && !forward ? (of?.message_id ?? '') : '', refs.join(' '),
+		`INSERT INTO inbox_messages (thread_id, direction, message_id, in_reply_to, refs, from_name, from_email, to_emails, cc_emails, bcc_emails, subject, text, html, sent_by, error, delivery_note)
+		 VALUES (?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		threadId, result.messageId ?? '', plan.defaultInReplyTo, plan.defaultRefs.join(' '),
 		env.MAIL_FROM_NAME, env.MAIL_FROM, input.to.join(', '), input.cc.join(', '), input.bcc.join(', '),
-		subject, plainText + (forward ? quoteText : ''), sanitizedRich || fallbackRich ? fullHtml : '', senderId, result.ok ? '' : (result.error ?? 'Not sent.')
+		subject, plainText + (forward ? quoteText : ''), sanitizedRich || fallbackRich ? fullHtml : '', senderId,
+		result.ok ? '' : (result.error ?? 'Not sent.'), result.note ?? ''
 	);
+	if (row && result.deliveries?.length) {
+		await env.DB.batch(
+			result.deliveries.map((d) => env.DB.prepare('INSERT INTO inbox_message_batches (inbox_message_id, rfc_message_id, recipients) VALUES (?, ?, ?)').bind(row.id, d.messageId, d.recipients.join(', ')))
+		).catch(() => {});
+	}
 	const keys = input.files.map(() => `att/${crypto.randomUUID()}`);
 	await Promise.all(input.files.map((f, i) => env.MAIL.put(keys[i], f.bytes, { httpMetadata: { contentType: f.type } })));
 	const kept = [
@@ -459,6 +527,7 @@ export async function sendMessage(env: Env, senderId: number | null, threadId: n
 	];
 	if (kept.length) await env.DB.batch(kept.map((k) => env.DB.prepare('INSERT INTO inbox_attachments (message_id, key, name, media_type, size, content_id, inline) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(row!.id, ...k)));
 	if (result.ok) await run(env.DB, "UPDATE inbox_threads SET last_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), unread = 0 WHERE id = ?", threadId);
+	else if ((result.deliveredCount ?? 0) > 0) await run(env.DB, "UPDATE inbox_threads SET last_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?", threadId);
 	return result;
 }
 
@@ -487,8 +556,8 @@ export async function scheduleMessage(env: Env, senderId: number, threadId: numb
 	await Promise.all(allBytes.map((f, i) => env.MAIL.put(files[i].key, f.bytes, { httpMetadata: { contentType: f.type } })));
 	await run(
 		env.DB,
-		'INSERT INTO inbox_scheduled (thread_id, mode, of_message, to_emails, cc_emails, bcc_emails, text, files, send_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-		threadId, input.mode, input.of, input.to.join(', '), input.cc.join(', '), input.bcc.join(', '), input.text, JSON.stringify(files), new Date(sendAt).toISOString(), senderId
+		'INSERT INTO inbox_scheduled (thread_id, mode, of_message, to_emails, cc_emails, bcc_emails, subject, text, files, send_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+		threadId, input.mode, input.of, input.to.join(', '), input.cc.join(', '), input.bcc.join(', '), (input.subject ?? '').trim().slice(0, 500), input.text, JSON.stringify(files), new Date(sendAt).toISOString(), senderId
 	);
 }
 
@@ -522,7 +591,7 @@ export async function sendDueScheduled(env: Env, now = new Date()) {
 		const bodies = await Promise.all(files.map(async (f) => (await env.MAIL.get(f.key))?.arrayBuffer() ?? null));
 		const input: SendInput = {
 			mode: s.mode === 'forward' ? 'forward' : s.mode === 'new' ? 'new' : 'reply',
-			of: s.of_message, to: list(s.to_emails), cc: list(s.cc_emails), bcc: list(s.bcc_emails), text: s.text,
+			of: s.of_message, to: list(s.to_emails), cc: list(s.cc_emails), bcc: list(s.bcc_emails), subject: s.subject || undefined, text: s.text,
 			files: files.flatMap((f, i) => (!f.inline && bodies[i] ? [{ name: f.name, type: f.type, bytes: bodies[i] }] : [])),
 			inlineImages: files.flatMap((f, i) => (f.inline && f.cid && bodies[i] ? [{ cid: f.cid, name: f.name, type: f.type, bytes: bodies[i] }] : []))
 		};

@@ -5,7 +5,7 @@
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import { mailFrame } from '$lib/actions.js';
 	import EmailBodyEditor from '$lib/components/EmailBodyEditor.svelte';
-	import { avatarHue, fullDate, initials, listDate } from '$lib/ui';
+	import { avatarHue, fullDate, initials, listDate, sentEmailHref } from '$lib/ui';
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
@@ -17,18 +17,13 @@
 	const size = (n: number) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
 	const line = (s: string) => s.replace(/\s+/g, ' ').trim();
 	const bccList = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
+	const normSubj = (s: string) => s.replace(/^\s*((re|fwd?|aw|sv|wg)(\[\d+\])?\s*:\s*)+/i, '').trim().toLowerCase();
 	const nameOf = (m: Msg) => (m.direction === 'out' ? (m.sender ?? 'Someone') : m.from_name || m.from_email);
 
 	let opened = $state<Record<number, boolean>>({});
 	const isOpen = (m: Msg, i: number) => opened[m.id] ?? (i === 0 || i === msgs.length - 1 || !!m.error);
 
-	const sentItemHref = (r: { id: number; thread_id: number | null }) => {
-		const p = new URLSearchParams();
-		if (r.thread_id) (p.set('show', 'sent'), p.set('sent', String(r.id)));
-		if (data.showAuto) p.set('auto', '1');
-		if (data.q) p.set('q', data.q);
-		return r.thread_id ? `/email/${r.thread_id}?${p}` : `/email/sent/${r.id}${p.size ? `?${p}` : ''}`;
-	};
+	const sentItemHref = (r: { id: number; thread_id: number | null }) => sentEmailHref(r, data.showAuto, data.q);
 	const threadItemHref = (id: number) => (data.q ? `/email/${id}?q=${encodeURIComponent(data.q)}` : `/email/${id}`);
 	const sentAt = $derived.by(() => {
 		if (data.show !== 'sent') return -1;
@@ -56,12 +51,13 @@
 	const actionSuffix = $derived(data.show === 'sent' ? `&show=sent${data.showAuto ? '&auto=1' : ''}` : '');
 
 	let compose = $state<{ mode: Mode; of: number } | null>(null);
-	let to = $state(''), cc = $state(''), bcc = $state('');
+	let to = $state(''), cc = $state(''), bcc = $state(''), replySubject = $state('');
 	let sameBccOf = $state<number | null>(null), sameBccCount = $state(0);
 	let showCc = $state(false), showBcc = $state(false), later = $state(false), sending = $state(false), bodyError = $state('');
 	$effect(() => { void t.id; opened = {}; compose = null; bodyError = ''; });
 	let formEl = $state<HTMLFormElement>(), toEl = $state<HTMLInputElement>(), bodyRef = $state<EmailBodyEditor>();
 	const of = $derived(compose ? msgs.find((m) => m.id === compose!.of) : undefined);
+	const subjectChanged = $derived(!!compose && compose.mode !== 'forward' && !!replySubject.trim() && normSubj(replySubject) !== normSubj(t.subject));
 
 	onMount(() => { if (page.url.searchParams.get('reply') === '1' && msgs.length) void start('all', msgs[msgs.length - 1]); });
 
@@ -70,6 +66,7 @@
 		to = mode === 'forward' ? '' : m.reply.to;
 		cc = mode === 'all' ? m.reply.cc : '';
 		bcc = '';
+		replySubject = mode === 'forward' ? (/^\s*(fwd?|fw)\s*:/i.test(t.subject) ? t.subject : `Fwd: ${t.subject}`) : (/^\s*re\s*:/i.test(t.subject) ? t.subject : `Re: ${t.subject}`);
 		const origBcc = mode !== 'forward' && m.bcc_emails ? bccList(m.bcc_emails) : [];
 		sameBccOf = origBcc.length && (mode === 'all' || !to) ? m.id : null;
 		sameBccCount = sameBccOf ? origBcc.length : 0;
@@ -163,6 +160,7 @@
 							{#if m.to_emails || !m.bcc_emails}{@render addrLine('To', m.to_emails)}{/if}
 							{#if m.cc_emails}{@render addrLine('Cc', m.cc_emails)}{/if}
 							{#if m.bcc_emails}{@render addrLine('Bcc', m.bcc_emails)}{/if}
+							{#if m.subject && normSubj(m.subject) !== normSubj(t.subject)}<div class="muted small">Subject: {m.subject}</div>{/if}
 						</div>
 						<div class="msg-side">
 							<div class="acts">
@@ -173,7 +171,7 @@
 							<time class="muted small">{fullDate(m.created_at, data.zone)}</time>
 						</div>
 					</header>
-					{#if m.error}<p class="flash err small">Not sent: {m.error}</p>{/if}
+					{#if m.error || m.delivery_note}<p class="flash {m.delivery_note ? 'warn' : 'err'} small">{m.delivery_note || `Not sent: ${m.error}`}</p>{/if}
 					{#if m.files.length}
 						<ul class="files">
 							{#each m.files as f (f.id)}
@@ -249,6 +247,8 @@
 					</div>
 				</div>
 			{/if}
+			<div class="addr"><label for="compose-subject">Subject</label><input id="compose-subject" name="subject" bind:value={replySubject} required maxlength={500} autocomplete="off" /></div>
+			{#if subjectChanged}<p class="muted small compose-hint">Editing the subject may start a new thread in Gmail or Outlook.</p>{/if}
 			{#if compose.mode === 'forward' && of?.files.length}
 				<ul class="files">
 					{#each of.files as f (f.id)}
@@ -264,38 +264,25 @@
 </div>
 
 <style>
-	.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 	.tools form { display: contents; }
-	.tools .btn { min-height: 32px; padding: 0 11px; }
-	.steps { display: inline-flex; gap: 2px; margin-left: auto; }
-	.icon-btn.off { opacity: 0.35; cursor: default; }
-	.subject { margin: 10px 0 0; font: 600 19px/1.36 var(--display); overflow-wrap: anywhere; }
 	.messages { list-style: none; margin: 0; padding: 0; }
-	.msg { display: grid; gap: 12px; min-width: 0; padding: 14px 16px; border-bottom: 1px solid var(--line); scroll-margin-top: 90px; }
+	.msg { border-bottom: 1px solid var(--line); scroll-margin-top: 90px; }
 	.msg.out { background: var(--surface-2); }
 	.msg.waiting { border-left: 3px solid var(--warn); }
-	.pic { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: oklch(0.46 0.09 var(--hue)); color: #fff; font: 600 13px/1 var(--sans); }
 	.folded { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; column-gap: 12px; align-items: center; width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 	.folded .pic { grid-row: 1 / span 2; }
 	.folded .name, .folded .snip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.folded .when { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 	.folded .snip { grid-column: 2 / -1; font-size: 13.5px; color: var(--muted); }
-	.msg-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
-	.msg-who { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
-	.msg-side { display: grid; justify-items: end; gap: 2px; margin-left: auto; }
 	.acts { display: flex; gap: 2px; }
 	.files { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; }
 	.files a, .files .file { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; align-items: center; max-width: 260px; padding: 7px 12px 7px 9px; border: 1px solid var(--line-strong); border-radius: 8px; color: inherit; text-decoration: none; }
 	.files a:hover { background: var(--surface-3); }
 	.files :global(svg) { grid-row: 1 / span 2; color: var(--muted); }
 	.file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
-	.body-frame { display: block; width: 100%; min-height: 60px; border: 0; background: transparent; visibility: hidden; animation: frame-show 0s 2s forwards; }
-	@keyframes frame-show { to { visibility: visible; } }
 	.body-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 	.quote > summary { display: inline-block; list-style: none; margin: 2px 0 8px; padding: 0 10px; border-radius: 6px; background: var(--surface-3); font: 700 12px/20px var(--sans); letter-spacing: 2px; cursor: pointer; }
 	.quote > summary::-webkit-details-marker { display: none; }
-	.bcc-fold > summary { cursor: pointer; text-decoration: underline; }
-	.bcc-all { margin-top: 4px; padding: 8px 10px; max-height: 200px; overflow-y: auto; border-radius: 8px; background: var(--surface-2); overflow-wrap: anywhere; }
 	.msg-reply-bar { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
 	.msg-reply-bar .btn { min-height: 34px; padding: 0 13px; gap: 6px; }
 	.check { display: flex; gap: 8px; align-items: center; }
